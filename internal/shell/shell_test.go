@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,18 +20,16 @@ func TestInit(t *testing.T) {
 	}
 }
 
-// TestChangesDirectory runs each shell's function in the real shell, with a
-// fake fndr on PATH that writes a folder to its -cwd-file the way fndr does
-// on Ctrl+E, and checks that the shell ends up there. A shell that is not
-// installed is skipped (zsh is on every Mac, fish on few machines).
-func TestChangesDirectory(t *testing.T) {
+// TestCwdHandoff exercises the shell function with a fake fndr on PATH.
+func TestCwdHandoff(t *testing.T) {
 	for _, sh := range []struct {
 		name string
 		args []string // run the script given last, without the user's config
+		code string
 	}{
-		{"zsh", []string{"-f", "-c"}},
-		{"bash", []string{"--norc", "--noprofile", "-c"}},
-		{"fish", []string{"--no-config", "-c"}},
+		{"zsh", []string{"-f", "-c"}, "$?"},
+		{"bash", []string{"--norc", "--noprofile", "-c"}, "$?"},
+		{"fish", []string{"--no-config", "-c"}, "$status"},
 	} {
 		t.Run(sh.name, func(t *testing.T) {
 			path, err := exec.LookPath(sh.name)
@@ -46,27 +45,65 @@ func TestChangesDirectory(t *testing.T) {
 			if err := os.Mkdir(bin, 0o750); err != nil {
 				t.Fatal(err)
 			}
-			// The fake fndr behaves like fndr quit with Ctrl+E: it writes
-			// $TARGET to the file named after --cwd-file.
-			fake := "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --cwd-file ]; then printf %s \"$TARGET\" > \"$2\"; fi\n  shift\ndone\n"
+			fake := `#!/bin/sh
+[ "$1" = --cwd-file ] || exit 9
+case "$3" in
+  jump) printf %s "$TARGET" > "$2" ;;
+  missing) rm -- "$2" ;;
+  failed) exit 7 ;;
+esac
+`
 			if err := os.WriteFile(filepath.Join(bin, "fndr"), []byte(fake), 0o700); err != nil { //nolint:gosec // test helper must be executable
+				t.Fatal(err)
+			}
+			mktemp := `#!/bin/sh
+if [ "$MODE" = no-temp ]; then
+  echo 'mktemp: unavailable' >&2
+  exit 1
+fi
+exec /usr/bin/mktemp "$@"
+`
+			if err := os.WriteFile(filepath.Join(bin, "mktemp"), []byte(mktemp), 0o700); err != nil { //nolint:gosec // test helper must be executable
 				t.Fatal(err)
 			}
 			script, err := Init(sh.name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(path, append(sh.args, script+"\nfndr\npwd\n")...) //nolint:gosec // the test's own shells
-			cmd.Dir = tmp
-			cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "TARGET="+target)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("%s: %v\n%s", sh.name, err, out)
-			}
-			got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
-			want, _ := filepath.EvalSymlinks(target)
-			if got != want {
-				t.Errorf("after fndr the shell is in %q, want %q", got, want)
+			for _, tc := range []struct {
+				mode, wantDir, wantCode string
+			}{
+				{"jump", target, "0"},
+				{"stay", tmp, "0"},
+				{"missing", tmp, "0"},
+				{"failed", tmp, "7"},
+				{"no-temp", tmp, "9"},
+			} {
+				t.Run(tc.mode, func(t *testing.T) {
+					call := script + "\nfndr " + tc.mode + "\nprintf '%s\\n' " + sh.code + "\npwd\n"
+					cmd := exec.Command(path, append(sh.args, call)...) //nolint:gosec // the test's own shells
+					cmd.Dir = tmp
+					cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "TARGET="+target, "MODE="+tc.mode, "TMPDIR="+t.TempDir())
+					var stderr bytes.Buffer
+					cmd.Stderr = &stderr
+					out, err := cmd.Output()
+					if err != nil {
+						t.Fatalf("%s: %v\n%s%s", sh.name, err, out, stderr.String())
+					}
+					wantErr := ""
+					if tc.mode == "no-temp" {
+						wantErr = "mktemp: unavailable\n"
+					}
+					if stderr.String() != wantErr {
+						t.Errorf("unexpected stderr: %s", stderr.String())
+					}
+					code, dir, found := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+					got, _ := filepath.EvalSymlinks(dir)
+					want, _ := filepath.EvalSymlinks(tc.wantDir)
+					if !found || code != tc.wantCode || got != want {
+						t.Errorf("fndr output %q, want status %s and directory %q", out, tc.wantCode, want)
+					}
+				})
 			}
 		})
 	}
