@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/logo.webp" alt="fndr" width="100%" />
-</p>
-
-<h1 align="center">fndr</h1>
+<h1 align="center">
+  <img src="assets/cover.png" alt="fndr — Skip the tree" width="100%" />
+</h1>
 
 <p align="center">
   <strong>A search-first file manager for the terminal.</strong><br>
