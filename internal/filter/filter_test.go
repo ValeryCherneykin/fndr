@@ -152,11 +152,11 @@ func TestToggle(t *testing.T) {
 	}
 
 	// AND: a .go folder is the only one both .go and dirs.
-	keep := s.Keep(nil, under, time.Now())
+	keep := testKeep(t, s, nil, under, time.Now())
 	if !keep(dir("dev/tools.go")) || keep(file("main.go", 1)) || keep(dir("dev")) {
 		t.Error("a stack must match every tag")
 	}
-	if !(Stack{}).Keep(nil, under, time.Now())(file("x", 1)) {
+	if !testKeep(t, nil, nil, under, time.Now())(file("x", 1)) {
 		t.Error("no tags must match everything")
 	}
 }
@@ -221,7 +221,7 @@ func BenchmarkMatch(b *testing.B) {
 		}
 		s = s.Toggle(tag)
 	}
-	keep := s.Keep(es, under, time.Now())
+	keep := testKeep(b, s, es, under, time.Now())
 	b.ReportAllocs()
 	n := 0
 	for b.Loop() {

@@ -24,7 +24,7 @@ func when(t *testing.T, es []indexer.Entry, now time.Time, tags ...string) []str
 		}
 		s = s.Toggle(tag)
 	}
-	keep := s.Keep(es, under, now)
+	keep := testKeep(t, s, es, under, now)
 	got := []string{}
 	for _, e := range es {
 		if keep(e) {
@@ -101,10 +101,10 @@ func TestWhenAtEachSearch(t *testing.T) {
 	s := Stack{tag}
 	evening := time.Date(2026, 11, 11, 23, 0, 0, 0, time.UTC)
 	es := []indexer.Entry{changed("x", evening)}
-	if !s.Keep(es, under, evening.Add(time.Hour/2))(es[0]) {
+	if !testKeep(t, s, es, under, evening.Add(time.Hour/2))(es[0]) {
 		t.Error("at 23:30, a file of 23:00 is today's")
 	}
-	if s.Keep(es, under, evening.Add(2*time.Hour))(es[0]) {
+	if testKeep(t, s, es, under, evening.Add(2*time.Hour))(es[0]) {
 		t.Error("at 01:00, a file of 23:00 is yesterday's")
 	}
 	if tm := s[0].terms[0]; tm.after != 0 || tm.before != 0 {

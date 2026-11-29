@@ -21,7 +21,10 @@ func BenchmarkSearchTags(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	keep := filter.Stack{code}.Keep(es, under, time.Now())
+	keep, err := (filter.Stack{code}).Keep(context.Background(), es, under, time.Now())
+	if err != nil {
+		b.Fatal(err)
+	}
 	for _, q := range []scanQuery{
 		{Text: "pkgmain", Under: under},
 		{Text: "pkgmain", Under: under, Keep: keep},

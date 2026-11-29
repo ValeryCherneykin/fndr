@@ -56,10 +56,17 @@ func splitQuery(raw string) (text string, dirs bool) {
 // Run executes the request against snap, which must be immutable. All time
 // filters and candidate reuse use the calendar day of the supplied now.
 func (r Request) Run(ctx context.Context, snap []indexer.Entry, now time.Time) (Response, error) {
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
 	text, dirs := splitQuery(r.Query)
 	q := scanQuery{Text: text, Dirs: dirs, Under: r.Under, Boost: r.Boost, Limit: r.Limit}
 	if len(r.Tags) > 0 {
-		q.Keep = r.Tags.Keep(snap, r.Under, now)
+		keep, err := r.Tags.Keep(ctx, snap, r.Under, now)
+		if err != nil {
+			return Response{}, err
+		}
+		q.Keep = keep
 	}
 	if r.Mode == Contiguous && text != "" {
 		keep, lower := q.Keep, strings.ToLower(text)

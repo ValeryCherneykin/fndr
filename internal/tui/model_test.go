@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ValeryCherneykin/fndr/internal/indexer"
-	"github.com/ValeryCherneykin/fndr/internal/search"
 )
 
 // testModel returns a model over a fixed index, sized like a small terminal.
@@ -278,13 +277,23 @@ func TestCtrlChordsAreNotText(t *testing.T) {
 // overwrite newer results.
 func TestStaleSearchIsDropped(t *testing.T) {
 	m := testModel(t, "/r/main.go", "/r/other.go")
-	typeText(m, "main")
-	want := m.resultPaths()
+	// Finish the older command, but let the newer reply reach Update first.
+	old := runCmd(m.setQuery("other"))
+	if len(old) != 1 {
+		t.Fatalf("older search returned %d replies, want one", len(old))
+	}
+	for _, msg := range runCmd(m.setQuery("main")) {
+		send(m, msg)
+	}
+	want := "/r/main.go"
+	if got := m.resultPaths(); len(got) != 1 || got[0] != want {
+		t.Fatalf("newer reply produced %q, want [%q]", got, want)
+	}
 	narrow, total := m.narrow, m.total
 
-	m.Update(searchMsg{seq: m.seq - 1, results: []search.Result{result("/r/other.go")}, total: 2})
-	if got := m.resultPaths(); len(got) != len(want) || got[0] != want[0] {
-		t.Errorf("stale reply replaced results: got %q, want %q", got, want)
+	m.Update(old[0])
+	if got := m.resultPaths(); len(got) != 1 || got[0] != want {
+		t.Errorf("stale reply replaced results: got %q, want [%q]", got, want)
 	}
 	if m.narrow != narrow || m.total != total {
 		t.Error("stale reply replaced the candidates or total of the current search")

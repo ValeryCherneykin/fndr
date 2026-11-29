@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -40,7 +42,7 @@ func kept(t *testing.T, es []indexer.Entry, under string, tags ...string) []stri
 		}
 		s = s.Toggle(tag)
 	}
-	keep := s.Keep(es, under, time.Now())
+	keep := testKeep(t, s, es, under, time.Now())
 	got := []string{}
 	for _, e := range es {
 		if below(e.Path, under) && keep(e) {
@@ -49,6 +51,60 @@ func kept(t *testing.T, es []indexer.Entry, under string, tags ...string) []stri
 	}
 	slices.Sort(got)
 	return got
+}
+
+func testKeep(t testing.TB, s Stack, snap []indexer.Entry, under string, now time.Time) func(indexer.Entry) bool {
+	t.Helper()
+	keep, err := s.Keep(context.Background(), snap, under, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keep
+}
+
+type cancelAtPoll struct {
+	context.Context
+	cancel context.CancelFunc
+	polls  int
+}
+
+func (ctx *cancelAtPoll) Err() error {
+	ctx.polls--
+	if ctx.polls == 0 {
+		ctx.cancel()
+	}
+	return ctx.Context.Err()
+}
+
+func TestKeepCancelsDuringPreparation(t *testing.T) {
+	tag, err := Parse("has:.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Stack{tag}
+	snap := make([]indexer.Entry, 2*hasPollInterval)
+	for i := range snap {
+		snap[i] = file(fmt.Sprintf("p%d/main.go", i), 1)
+	}
+	for _, tc := range []struct {
+		name  string
+		polls int
+	}{
+		{"snapshot", 3},
+		{"holder map", 5},
+		{"deepest folders", 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// One check on entry, then two per pass. Cancel after
+			// the first block of the pass under test.
+			keep, err := s.Keep(&cancelAtPoll{Context: ctx, cancel: cancel, polls: tc.polls}, snap, under, time.Time{})
+			if !errors.Is(err, context.Canceled) || keep != nil {
+				t.Errorf("Keep returned a predicate or the wrong error: %v", err)
+			}
+		})
+	}
 }
 
 // TestHas: folders found by what they hold, the deepest that holds it all.
@@ -165,6 +221,8 @@ func BenchmarkHas(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		s.Keep(es, under, time.Now())
+		if _, err := s.Keep(context.Background(), es, under, time.Now()); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

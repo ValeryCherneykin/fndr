@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"time"
@@ -25,11 +26,17 @@ const hasPrefix = "has:"
 // types 65; past that a search finds nothing rather than a wrong answer.
 const maxHas = 64
 
+// Check once per block to bound obsolete work without polling on every entry.
+const hasPollInterval = 256
+
 // Keep returns the test a search made at now runs on each entry below
 // under: every tag of s must match. With has: tags it first goes over snap
 // to find the folders that hold what they ask for, a pass over the whole
 // index: call it where the search runs, off the UI goroutine.
-func (s Stack) Keep(snap []indexer.Entry, under string, now time.Time) func(indexer.Entry) bool {
+func (s Stack) Keep(ctx context.Context, snap []indexer.Entry, under string, now time.Time) (func(indexer.Entry) bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s = s.at(now)
 	var plain Stack
 	var has []Tag
@@ -41,15 +48,18 @@ func (s Stack) Keep(snap []indexer.Entry, under string, now time.Time) func(inde
 		}
 	}
 	if len(has) == 0 {
-		return func(e indexer.Entry) bool { return plain.match(e, under) }
+		return func(e indexer.Entry) bool { return plain.match(e, under) }, nil
 	}
 	if len(has) > maxHas {
-		return func(indexer.Entry) bool { return false }
+		return func(indexer.Entry) bool { return false }, nil
 	}
-	found := holders(snap, under, has)
+	found, err := holders(ctx, snap, under, has)
+	if err != nil {
+		return nil, err
+	}
 	return func(e indexer.Entry) bool {
 		return found[e.Path] && plain.match(e, under) // found holds folders only
-	}
+	}, nil
 }
 
 // holders returns the folders below under that hold, anywhere inside,
@@ -67,10 +77,15 @@ func (s Stack) Keep(snap []indexer.Entry, under string, now time.Time) func(inde
 // Then a folder with every bit set is a holder; its parent, which has
 // every bit too, is not the deepest one. Map keys are slices of the
 // entries' paths: no path is copied.
-func holders(snap []indexer.Entry, under string, has []Tag) map[string]bool {
+func holders(ctx context.Context, snap []indexer.Entry, under string, has []Tag) (map[string]bool, error) {
 	all := uint64(1)<<len(has) - 1 // 1<<64 is 0 in Go: all 64 bits then
 	marks := make(map[string]uint64)
 	for i := range snap {
+		if i%hasPollInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		e := &snap[i]
 		if !below(e.Path, under) {
 			continue // no folder above it can be a result; this only saves the climb
@@ -98,17 +113,34 @@ func holders(snap []indexer.Entry, under string, has []Tag) map[string]bool {
 	}
 
 	found := make(map[string]bool)
+	i := 0
 	for d, bits := range marks {
+		if i%hasPollInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		i++
 		if bits == all {
 			found[d] = true
 		}
 	}
+	i = 0
 	for d := range found {
+		if i%hasPollInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		i++
 		if p := parent(d); found[p] {
 			found[p] = false // not the deepest: d is inside it
 		}
 	}
-	return found
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // below reports whether path lies strictly below dir; every path is below "".
