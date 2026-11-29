@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/cover.png" alt="fndr — Skip the tree" width="100%" />
+  <img src="assets/logo.webp" alt="fndr — Skip the tree" width="100%" />
 </h1>
 
 <p align="center">
