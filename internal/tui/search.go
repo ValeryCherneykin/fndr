@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/ValeryCherneykin/fndr/internal/indexer"
 	"github.com/ValeryCherneykin/fndr/internal/search"
 )
 
@@ -15,11 +16,11 @@ import (
 
 // searchMsg carries the results of one search.
 type searchMsg struct {
-	seq     int
-	results []search.Result
-	total   int
-	indexed int // snapshot length the search ran on
-	err     error
+	seq      int
+	results  []search.Result
+	total    int
+	revision indexer.Revision
+	err      error
 
 	narrow *search.Narrowing
 }
@@ -54,13 +55,13 @@ func (m *Model) search() tea.Cmd {
 	m.cancelSearch = cancel
 	m.searching = true
 
-	snap := m.current().ix.Snapshot()
+	snap, revision := m.current().ix.SnapshotWithRevision()
 	req, seq := m.searchRequest(), m.seq
 	req.TrackMatches, req.Previous = true, m.narrow
 	return func() tea.Msg {
 		defer cancel() // release the context once done; canceling twice is harmless
 		resp, err := req.Run(ctx, snap, time.Now())
-		return searchMsg{seq: seq, results: resp.Results, total: resp.Total, indexed: len(snap), err: err, narrow: resp.Narrowing}
+		return searchMsg{seq: seq, results: resp.Results, total: resp.Total, revision: revision, err: err, narrow: resp.Narrowing}
 	}
 }
 
@@ -82,9 +83,9 @@ func (m *Model) searched(msg *searchMsg) tea.Cmd {
 	m.results, m.total = msg.results, msg.total
 	m.cursor = m.pickedRow()
 	m.scrollToCursor()
-	// The crawl added entries while this search ran: search again, so the
-	// list keeps up with indexing without a search per batch.
-	if m.current().ix.Len() > msg.indexed {
+	// Keep showing incremental results during a crawl, then search the
+	// latest snapshot if anything changed while this search ran.
+	if m.current().ix.Revision() != msg.revision {
 		return m.search()
 	}
 	return nil

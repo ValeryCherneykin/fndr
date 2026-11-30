@@ -182,12 +182,29 @@ func TestIndexUpdate(t *testing.T) {
 func TestIndexUpdateKeepsOldSnapshots(t *testing.T) {
 	var ix Index
 	ix.Add(entries("/a", "/b", "/c"))
-	before := ix.Snapshot()
+	before, beforeRevision := ix.SnapshotWithRevision()
 
 	ix.Update([]string{"/b"}, entries("/d"))
 
+	after, afterRevision := ix.SnapshotWithRevision()
+	if len(after) != len(before) || afterRevision == beforeRevision || afterRevision != ix.Revision() {
+		t.Errorf("same-size update: length %d -> %d, revision %d -> %d, current %d",
+			len(before), len(after), beforeRevision, afterRevision, ix.Revision())
+	}
 	if got, want := paths(before), []string{"/a", "/b", "/c"}; !slices.Equal(got, want) {
 		t.Errorf("snapshot taken before Update changed: got %q, want %q", got, want)
+	}
+
+	ix.Add(nil)
+	ix.Update([]string{"/missing"}, nil)
+	if got := ix.Revision(); got != afterRevision {
+		t.Errorf("no-op changed revision from %d to %d", afterRevision, got)
+	}
+
+	var refresh Index
+	refresh.Add(after)
+	if got := refresh.Revision(); got == afterRevision {
+		t.Errorf("replacement index reused revision %d", got)
 	}
 }
 

@@ -4,7 +4,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
+
+// Revision identifies the contents of a snapshot within this process. Compare
+// revisions for equality: a refresh can publish an Index built earlier than
+// the one it replaces. The zero revision denotes an untouched, empty Index.
+type Revision uint64
+
+var lastRevision atomic.Uint64
 
 // Index is the in-memory list of entries: filled by a crawl, changed by file
 // operations, read by search.
@@ -21,22 +29,27 @@ import (
 // The zero value is an empty index ready to use. An Index must not be copied
 // after first use, because it contains a mutex.
 type Index struct {
-	// mu guards the entries slice header (pointer, length, capacity), not the
-	// entries themselves: those are immutable once written.
+	// mu guards the revision and the entries slice header. The entries
+	// themselves are immutable once written.
 	//
 	// A plain Mutex rather than an RWMutex: Snapshot, Len and Add hold it for
 	// nanoseconds, and for sections that short RWMutex's extra bookkeeping
 	// costs more than the reader parallelism it buys.
-	mu      sync.Mutex
-	entries []Entry
+	mu       sync.Mutex
+	entries  []Entry
+	revision Revision
 }
 
 // Add appends a batch to the index. The batch slice itself is not retained,
 // so the caller may reuse it.
 func (ix *Index) Add(batch []Entry) {
+	if len(batch) == 0 {
+		return
+	}
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	ix.entries = append(ix.entries, batch...)
+	ix.revision = Revision(lastRevision.Add(1))
 }
 
 // Update reflects file operations in the index: it removes every entry at or
@@ -57,13 +70,12 @@ func (ix *Index) Add(batch []Entry) {
 // because removals come from user actions, not from typing. If profiling
 // ever shows that pause, the copy can move outside the lock.
 func (ix *Index) Update(remove []string, add []Entry) {
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
-
 	if len(remove) == 0 {
-		ix.entries = append(ix.entries, add...)
+		ix.Add(add)
 		return
 	}
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
 
 	// A fresh array, never the old one: filtering in place would shift
 	// entries under the feet of every snapshot that points at it.
@@ -73,13 +85,23 @@ func (ix *Index) Update(remove []string, add []Entry) {
 			kept = append(kept, ix.entries[i])
 		}
 	}
-	kept = append(kept, add...)
-	ix.entries = kept
+	if len(kept) == len(ix.entries) && len(add) == 0 {
+		return
+	}
+	ix.entries = append(kept, add...)
+	ix.revision = Revision(lastRevision.Add(1))
 }
 
 // Snapshot returns the current entries. The result is read-only and never
 // changes, whatever Add and Update do afterwards.
 func (ix *Index) Snapshot() []Entry {
+	entries, _ := ix.SnapshotWithRevision()
+	return entries
+}
+
+// SnapshotWithRevision returns the read-only entries and their revision from
+// the same instant.
+func (ix *Index) SnapshotWithRevision() ([]Entry, Revision) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 
@@ -89,7 +111,14 @@ func (ix *Index) Snapshot() []Entry {
 	// data race and corrupted entries. With it, such an append is forced to
 	// copy to a fresh array.
 	n := len(ix.entries)
-	return ix.entries[:n:n]
+	return ix.entries[:n:n], ix.revision
+}
+
+// Revision returns the current revision without taking a snapshot.
+func (ix *Index) Revision() Revision {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	return ix.revision
 }
 
 // Len returns the current number of entries.

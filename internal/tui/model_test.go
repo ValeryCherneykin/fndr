@@ -320,6 +320,18 @@ func TestIndexGrowthRefreshesResults(t *testing.T) {
 	}
 }
 
+func TestSameLengthIndexChangeRefreshesResults(t *testing.T) {
+	m := testModel(t, "/r/old.go")
+	reply := m.setQuery(".go")()
+
+	m.local.ix.Update([]string{"/r/old.go"}, []indexer.Entry{indexer.NewEntry("/r/new.go", 0, 0, false)})
+	send(m, reply)
+
+	if got := m.resultPaths(); len(got) != 1 || got[0] != "/r/new.go" {
+		t.Errorf("results = %q after same-length index change, want /r/new.go", got)
+	}
+}
+
 // finishedStream is a crawl stream with no batches left: its next read
 // reports the crawl as done with stats.
 func finishedStream(stats indexer.Stats) *crawlStream {
