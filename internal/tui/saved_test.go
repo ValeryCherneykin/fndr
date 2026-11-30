@@ -228,12 +228,15 @@ func TestReplacedGlobalCrawlCannotPublishOrSave(t *testing.T) {
 	m.startCrawl(scope)
 	current := scope.run
 	revision := scope.ix.Revision()
+	if err := os.Remove(m.savedPath); err != nil {
+		t.Fatal(err)
+	}
 
 	send(m, crawlStartedMsg{stream: finishedStream(old, indexer.Stats{})})
 	send(m, batchMsg{run: old, entries: []indexer.Entry{indexer.NewEntry(filepath.Join(home, "stale"), 0, 0, false)}})
 	send(m, crawlDoneMsg{run: old})
-	if !scope.crawling || scope.stream != nil || len(m.indexSaves) != 0 || scope.ix.Revision() != revision {
-		t.Fatal("late messages from the replaced crawl changed the active refresh")
+	if !scope.crawling || scope.stream != nil || exists(m.savedPath) || scope.ix.Revision() != revision {
+		t.Fatal("late messages from the replaced crawl changed the active refresh or wrote the cache")
 	}
 
 	fresh := filepath.Join(home, "fresh")
@@ -243,8 +246,8 @@ func TestReplacedGlobalCrawlCannotPublishOrSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scope.crawling || len(m.indexSaves) != 1 || !slices.Equal(entryPaths(saved.Entries), []string{fresh}) {
-		t.Fatalf("active crawl did not save its snapshot: %q, saves %d", entryPaths(saved.Entries), len(m.indexSaves))
+	if scope.crawling || !slices.Equal(entryPaths(saved.Entries), []string{fresh}) {
+		t.Fatalf("active crawl did not save its snapshot: %q", entryPaths(saved.Entries))
 	}
 }
 
@@ -270,6 +273,30 @@ func TestCloseFinishesTheSave(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(m.savedPath), ".index-*")) //nolint:errcheck // valid pattern
 	if len(left) != 0 {
 		t.Errorf("left behind: %q", left)
+	}
+}
+
+func TestLateSaveCommandCannotOverwriteNewerSnapshot(t *testing.T) {
+	m, home := savedModel(t)
+	m.global = &scope{root: home, ix: &indexer.Index{}}
+	old := filepath.Join(home, "old.go")
+	fresh := filepath.Join(home, "fresh.go")
+	m.global.ix.Add([]indexer.Entry{indexer.NewEntry(old, 1, 1, false)})
+	saveOld := m.saveIndex()
+	m.global.ix.Update([]string{old}, []indexer.Entry{indexer.NewEntry(fresh, 1, 1, false)})
+	saveFresh := m.saveIndex()
+
+	run(m, saveFresh)
+	run(m, saveOld)
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := indexer.Load(m.savedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryPaths(saved.Entries); !slices.Equal(got, []string{fresh}) {
+		t.Errorf("saved %q, want %q", got, fresh)
 	}
 }
 

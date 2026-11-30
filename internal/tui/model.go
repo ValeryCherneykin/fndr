@@ -100,10 +100,9 @@ type Model struct {
 	stop context.CancelFunc
 
 	// savedPath is where the home's index is kept between runs (saved.go);
-	// empty, it is neither read nor written. indexSaves are the saves
-	// handed out, for Close to finish.
-	savedPath  string
-	indexSaves []*indexSave
+	// empty, it is neither read nor written.
+	savedPath   string
+	indexWriter indexer.SnapshotWriter
 
 	// savedPending: the saved index is being read; the crawls wait for it
 	// (Init, savedLoaded), and so does a Tab pressed meanwhile.
