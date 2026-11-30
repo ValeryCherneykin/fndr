@@ -130,11 +130,9 @@ func TestRenameDuringRefresh(t *testing.T) {
 			m, home := savedModel(t)
 			m.Update(readSaved(t, m))
 			gen := m.global.gen
-			stream := &crawlStream{
-				gen:     gen,
-				batches: make(chan []indexer.Entry, 1),
-				done:    make(chan crawlDoneMsg, 1),
-			}
+			batches := make(chan []indexer.Entry, 1)
+			done := make(chan indexer.CrawlResult, 1)
+			stream := &crawlStream{gen: gen, batches: batches, done: done}
 			_, readBatch := m.Update(crawlStartedMsg{stream: stream})
 
 			from := filepath.Join(home, "src", "main.go")
@@ -162,12 +160,13 @@ func TestRenameDuringRefresh(t *testing.T) {
 			if crawlSaw == "after" {
 				seen = to
 			}
-			stream.batches <- []indexer.Entry{
+			batches <- []indexer.Entry{
 				indexer.NewEntry(seen, 1, 1, false),
 				indexer.NewEntry(util, 1, 1, false),
 			}
-			close(stream.batches)
-			stream.done <- crawlDoneMsg{gen: gen}
+			close(batches)
+			done <- indexer.CrawlResult{}
+			close(done)
 			_, readDone := m.Update(readBatch())
 			checkPaths("after late batch", 0)
 

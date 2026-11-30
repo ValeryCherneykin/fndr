@@ -157,7 +157,7 @@ func TestTagAloneIsASearch(t *testing.T) {
 		// while it runs, hundreds of milliseconds on a real home.
 		m := tagModel(t)
 		m.local.crawling = true
-		m.local.stream = &crawlStream{batches: make(chan []indexer.Entry), done: make(chan crawlDoneMsg, 1)}
+		m.local.stream = &crawlStream{batches: make(chan []indexer.Entry), done: make(chan indexer.CrawlResult, 1)}
 		tag(m, ".rs")
 		m.batch(&batchMsg{gen: m.local.gen, entries: []indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)}})
 		if !m.searching {

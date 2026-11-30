@@ -335,13 +335,12 @@ func TestSameLengthIndexChangeRefreshesResults(t *testing.T) {
 // finishedStream is a crawl stream with no batches left: its next read
 // reports the crawl as done with stats.
 func finishedStream(stats indexer.Stats) *crawlStream {
-	s := &crawlStream{
-		batches: make(chan []indexer.Entry),
-		done:    make(chan crawlDoneMsg, 1),
-	}
-	close(s.batches)
-	s.done <- crawlDoneMsg{stats: stats}
-	return s
+	batches := make(chan []indexer.Entry)
+	done := make(chan indexer.CrawlResult, 1)
+	close(batches)
+	done <- indexer.CrawlResult{Stats: stats}
+	close(done)
+	return &crawlStream{batches: batches, done: done}
 }
 
 // TestViewFillsScreenExactly is the layout guarantee for the whole screen:

@@ -13,7 +13,7 @@ import (
 // searches it. Batches reach the UI one message at a time, so the index
 // only ever changes on the UI goroutine.
 
-// Messages of the crawl, which runs in its own goroutine (see runCrawl).
+// Messages delivering one crawl's batches and final result.
 type (
 	crawlStartedMsg struct{ stream *crawlStream }
 	batchMsg        struct {
@@ -66,8 +66,8 @@ type scope struct {
 // each batchMsg schedules the read of the next one.
 type crawlStream struct {
 	gen     int
-	batches chan []indexer.Entry
-	done    chan crawlDoneMsg
+	batches <-chan []indexer.Entry
+	done    <-chan indexer.CrawlResult
 }
 
 // startCrawl stops any crawl running for s and starts one filling s.ix,
@@ -81,16 +81,19 @@ func (m *Model) startCrawl(s *scope) tea.Cmd {
 	s.gen, s.stop, s.stream = m.crawlGen, stop, nil
 	s.crawling, s.skipped, s.err = true, 0, nil
 	s.ix.BeginCrawl()
-	var unsorted []indexer.Entry
-	if s.catchUp && s.seed == nil {
-		unsorted = s.ix.Snapshot()
+	req := indexer.CrawlRequest{Root: s.root, Prune: m.prune, Seed: s.seed}
+	if s.catchUp && req.Seed == nil {
+		req.Seed, req.SortSeed = s.ix.Snapshot(), true
 	}
 	s.catchUp = false
-	prune := m.prune
 	if s.prune != nil {
-		prune = s.prune
+		req.Prune = s.prune
 	}
-	return runCrawl(ctx, s.gen, s.root, prune, s.seed, unsorted)
+	gen := s.gen
+	return func() tea.Msg {
+		batches, done := req.Start(ctx)
+		return crawlStartedMsg{stream: &crawlStream{gen: gen, batches: batches, done: done}}
+	}
 }
 
 // scopes returns the scopes there are, each once. LOCAL and GLOBAL are one
@@ -116,40 +119,6 @@ func (m *Model) crawled(gen int) *scope {
 		}
 	}
 	return nil
-}
-
-// runCrawl launches indexer.Crawl in its own goroutine. A small buffer lets
-// the crawl run a few batches ahead of the UI instead of waiting on every
-// handoff. The goroutine always ends: Crawl returns when ctx is canceled, and
-// done has room for its one result even if nobody reads it.
-func runCrawl(ctx context.Context, gen int, root string, prune *indexer.Prune, seed, unsorted []indexer.Entry) tea.Cmd {
-	return func() tea.Msg {
-		s := &crawlStream{
-			gen:     gen,
-			batches: make(chan []indexer.Entry, 4),
-			done:    make(chan crawlDoneMsg, 1),
-		}
-		go func() {
-			var (
-				stats indexer.Stats
-				err   error
-			)
-			if unsorted != nil {
-				// A catch-up of an index in crawl order: sorted here, off
-				// the UI goroutine, a copy, the snapshot itself being read
-				// by searches meanwhile.
-				seed = indexer.SortedByPath(unsorted)
-			}
-			if seed != nil {
-				stats, err = indexer.Refresh(ctx, root, prune, seed, s.batches)
-			} else {
-				stats, err = indexer.Crawl(ctx, root, prune, s.batches)
-			}
-			close(s.batches)
-			s.done <- crawlDoneMsg{gen: gen, stats: stats, err: err}
-		}()
-		return crawlStartedMsg{stream: s}
-	}
 }
 
 // crawlStarted starts pulling batches from a new crawl, unless another one
@@ -220,7 +189,11 @@ func (s *crawlStream) next() tea.Cmd {
 		if batch, ok := <-s.batches; ok {
 			return batchMsg{gen: s.gen, entries: batch}
 		}
-		return <-s.done
+		result, ok := <-s.done
+		if !ok {
+			return nil
+		}
+		return crawlDoneMsg{gen: s.gen, stats: result.Stats, err: result.Err}
 	}
 }
 
