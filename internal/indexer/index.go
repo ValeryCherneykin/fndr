@@ -88,7 +88,8 @@ func (ix *Index) Update(remove []string, add []Entry) {
 	if len(kept) == len(ix.entries) && len(add) == 0 {
 		return
 	}
-	ix.entries = append(kept, add...)
+	kept = append(kept, add...)
+	ix.entries = kept
 	ix.revision = Revision(lastRevision.Add(1))
 }
 
