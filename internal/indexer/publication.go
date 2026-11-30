@@ -1,6 +1,9 @@
 package indexer
 
-import "slices"
+import (
+	"context"
+	"slices"
+)
 
 type pendingRefresh struct {
 	entries []Entry
@@ -23,16 +26,33 @@ func (p *pendingRefresh) record(remove []string, add []Entry) {
 	p.changes = append(p.changes, indexChange{remove: replace, add: slices.Clone(add)})
 }
 
-// BeginCrawl discards any pending refresh. When the index has entries, the
+// BeginCrawl cancels the previous run and discards its pending refresh. When the index has entries, the
 // new crawl builds a replacement while readers keep using the current entries.
 // An empty index publishes batches as they arrive.
-func (ix *Index) BeginCrawl() {
+func (ix *Index) BeginCrawl(ctx context.Context) *CrawlRun {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	ix.refresh = nil
+	ix.cancelCrawl()
+	ctx, cancel := context.WithCancel(ctx)
+	ix.crawl = &CrawlRun{ctx: ctx, cancel: cancel}
 	if len(ix.entries) != 0 {
 		ix.refresh = &pendingRefresh{}
 	}
+	return ix.crawl
+}
+
+// CancelCrawl stops the current run and discards any unpublished entries.
+func (ix *Index) CancelCrawl() {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	ix.cancelCrawl()
+}
+
+func (ix *Index) cancelCrawl() {
+	if ix.crawl != nil {
+		ix.crawl.cancel()
+	}
+	ix.crawl, ix.refresh = nil, nil
 }
 
 // Refreshing reports whether the current crawl is building a replacement.
@@ -42,14 +62,17 @@ func (ix *Index) Refreshing() bool {
 	return ix.refresh != nil
 }
 
-// AddCrawlBatch adds entries from the active crawl and reports whether they
-// were published immediately. The caller must discard batches from old crawls.
-func (ix *Index) AddCrawlBatch(batch []Entry) bool {
+// AddCrawlBatch accepts entries from the active run and reports whether they
+// were published immediately.
+func (ix *Index) AddCrawlBatch(run *CrawlRun, batch []Entry) bool {
 	if len(batch) == 0 {
 		return false
 	}
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	if run == nil || ix.crawl != run {
+		return false
+	}
 	if ix.refresh != nil {
 		ix.refresh.entries = append(ix.refresh.entries, batch...)
 		return false
@@ -58,15 +81,18 @@ func (ix *Index) AddCrawlBatch(batch []Entry) bool {
 	return true
 }
 
-// FinishCrawl publishes a complete replacement and reports whether it did so.
-// An interrupted refresh is discarded, preserving the visible index.
-func (ix *Index) FinishCrawl(complete bool) bool {
+// FinishCrawl accepts only the active run. It publishes a replacement if
+// complete, or discards an interrupted refresh and preserves the visible index.
+func (ix *Index) FinishCrawl(run *CrawlRun, complete bool) (accepted, replaced bool) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	if run == nil || ix.crawl != run {
+		return false, false
+	}
 	pending := ix.refresh
-	ix.refresh = nil
+	ix.cancelCrawl()
 	if pending == nil || !complete {
-		return false
+		return true, false
 	}
 
 	next := pending.entries
@@ -77,5 +103,5 @@ func (ix *Index) FinishCrawl(complete bool) bool {
 	}
 	ix.entries = next
 	ix.revision = Revision(lastRevision.Add(1))
-	return true
+	return true, true
 }

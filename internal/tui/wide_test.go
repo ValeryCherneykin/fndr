@@ -76,8 +76,8 @@ func TestWideEndsWithTheScope(t *testing.T) {
 	key(m, 'd', tea.ModCtrl)
 	w := m.wide
 	run(m, m.chdir(filepath.Join(root, "src"), ""))
-	if m.wide != nil || slices.Contains(m.scopes(), w) || m.crawled(w.gen) != nil {
-		t.Errorf("chdir: wide %v; its crawl still taken in %v", m.wide != nil, m.crawled(w.gen) != nil)
+	if m.wide != nil || slices.Contains(m.scopes(), w) || m.crawled(w.run) != nil {
+		t.Errorf("chdir: wide %v; its crawl still taken in %v", m.wide != nil, m.crawled(w.run) != nil)
 	}
 	key(m, 'd', tea.ModCtrl)
 	m.home = root

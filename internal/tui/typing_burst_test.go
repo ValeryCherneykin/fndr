@@ -43,12 +43,12 @@ func BenchmarkTypingBurst(b *testing.B) {
 							m.Update(tea.WindowSizeMsg{Width: 160, Height: 45})
 							if crawl {
 								m.local.crawling = true
-								m.local.ix.BeginCrawl()
+								m.local.run = m.local.ix.BeginCrawl(m.ctx)
 								m.local.stream = &crawlStream{}
 							}
 							view, canceled, concurrent := typingBurst(b, m, batch)
 							if crawl {
-								m.local.ix.FinishCrawl(false)
+								m.local.ix.CancelCrawl()
 							}
 							views = append(views, view)
 							cancels = append(cancels, canceled...)
@@ -145,7 +145,7 @@ func typingBurst(b *testing.B, m *Model, batch []indexer.Entry) (view time.Durat
 		if m.local.crawling && i%2 == 1 {
 			// Replay delivery of a refresh batch. The next read is driven
 			// by this schedule, independently of the search replies.
-			m.Update(batchMsg{gen: m.local.gen, entries: batch})
+			m.Update(batchMsg{run: m.local.run, entries: batch})
 			_ = m.View()
 		}
 	}

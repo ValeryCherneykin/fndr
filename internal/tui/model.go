@@ -99,9 +99,6 @@ type Model struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
-	// crawlGen numbers the crawls of every scope (see scope.gen).
-	crawlGen int
-
 	// savedPath is where the home's index is kept between runs (saved.go);
 	// empty, it is neither read nor written. indexSaves are the saves
 	// handed out, for Close to finish.

@@ -1,6 +1,8 @@
 package indexer
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 )
@@ -9,7 +11,7 @@ func TestRefreshPublishesOrderedFileChanges(t *testing.T) {
 	var ix Index
 	ix.Add(entries("/old", "/keep"))
 	before, beforeRevision := ix.SnapshotWithRevision()
-	ix.BeginCrawl()
+	run := ix.BeginCrawl(t.Context())
 
 	ix.Update([]string{"/old"}, entries("/middle"))
 	ix.Update([]string{"/middle"}, entries("/new"))
@@ -23,13 +25,13 @@ func TestRefreshPublishesOrderedFileChanges(t *testing.T) {
 		t.Fatal("live changes left the old revision")
 	}
 
-	if ix.AddCrawlBatch(entries("/old", "/middle", "/new", "/keep", "/gone", "/extra")) {
+	if ix.AddCrawlBatch(run, entries("/old", "/middle", "/new", "/keep", "/gone", "/extra")) {
 		t.Fatal("refresh batch was published before completion")
 	}
 	if got := ix.Revision(); got != liveRevision {
 		t.Fatalf("staging changed the visible revision: %d -> %d", liveRevision, got)
 	}
-	if !ix.FinishCrawl(true) || ix.Refreshing() {
+	if accepted, replaced := ix.FinishCrawl(run, true); !accepted || !replaced || ix.Refreshing() {
 		t.Fatal("complete refresh did not publish and clear its staging state")
 	}
 	published, publishedRevision := ix.SnapshotWithRevision()
@@ -47,12 +49,12 @@ func TestRefreshPublishesOrderedFileChanges(t *testing.T) {
 func TestCanceledRefreshPreservesLiveChanges(t *testing.T) {
 	var ix Index
 	ix.Add(entries("/old"))
-	ix.BeginCrawl()
-	ix.AddCrawlBatch(entries("/staged"))
+	run := ix.BeginCrawl(t.Context())
+	ix.AddCrawlBatch(run, entries("/staged"))
 	ix.Update([]string{"/old"}, entries("/new"))
 	revision := ix.Revision()
 
-	if ix.FinishCrawl(false) || ix.Refreshing() {
+	if accepted, replaced := ix.FinishCrawl(run, false); !accepted || replaced || ix.Refreshing() {
 		t.Fatal("canceled refresh published or retained its staging state")
 	}
 	if got, want := paths(ix.Snapshot()), []string{"/new"}; !slices.Equal(got, want) || ix.Revision() != revision {
@@ -62,15 +64,39 @@ func TestCanceledRefreshPreservesLiveChanges(t *testing.T) {
 
 func TestFirstCrawlPublishesBatchesImmediately(t *testing.T) {
 	var ix Index
-	ix.BeginCrawl()
-	if ix.Refreshing() || !ix.AddCrawlBatch(entries("/first")) {
+	run := ix.BeginCrawl(t.Context())
+	if ix.Refreshing() || !ix.AddCrawlBatch(run, entries("/first")) {
 		t.Fatal("first batch was staged instead of published")
 	}
 	first, revision := ix.SnapshotWithRevision()
 	if got, want := paths(first), []string{"/first"}; !slices.Equal(got, want) || revision == 0 {
 		t.Fatalf("first batch: paths %q, revision %d", got, revision)
 	}
-	if ix.FinishCrawl(true) || ix.Revision() != revision {
+	if accepted, replaced := ix.FinishCrawl(run, true); !accepted || replaced || ix.Revision() != revision {
 		t.Error("first crawl republished its already visible entries")
+	}
+}
+
+func TestReplacedCrawlCannotPublish(t *testing.T) {
+	var ix Index
+	ix.Add(entries("/visible"))
+	old := ix.BeginCrawl(t.Context())
+	ix.AddCrawlBatch(old, entries("/discarded"))
+	current := ix.BeginCrawl(t.Context())
+	ix.AddCrawlBatch(current, entries("/current"))
+
+	_, done := old.Start(CrawlRequest{})
+	if err := (<-done).Err; !errors.Is(err, context.Canceled) {
+		t.Errorf("replaced run ended with %v, want context.Canceled", err)
+	}
+	ix.AddCrawlBatch(old, entries("/late"))
+	if accepted, _ := ix.FinishCrawl(old, true); accepted {
+		t.Fatal("replaced run was allowed to finish the current refresh")
+	}
+	if accepted, replaced := ix.FinishCrawl(current, true); !accepted || !replaced {
+		t.Fatal("the current run did not publish")
+	}
+	if got, want := paths(ix.Snapshot()), []string{"/current"}; !slices.Equal(got, want) {
+		t.Errorf("published %q, want %q", got, want)
 	}
 }

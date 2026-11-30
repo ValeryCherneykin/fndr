@@ -18,6 +18,18 @@ type CrawlResult struct {
 	Err   error
 }
 
+// CrawlRun identifies one crawl owned by an Index, even before its worker
+// starts. A replaced or canceled run cannot publish batches to that index.
+type CrawlRun struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Start runs req using this crawl's cancellation context.
+func (r *CrawlRun) Start(req CrawlRequest) (batches <-chan []Entry, done <-chan CrawlResult) {
+	return req.Start(r.ctx)
+}
+
 // Start runs the crawl and returns its batches and one final result. The
 // receiver must drain batches or cancel ctx to release a blocked worker.
 // After all batches are sent, the worker closes batches and sends the

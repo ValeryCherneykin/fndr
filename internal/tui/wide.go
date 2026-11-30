@@ -35,8 +35,6 @@ func (m *Model) dropWide() {
 	if m.wide == nil {
 		return
 	}
-	if m.wide.stop != nil {
-		m.wide.stop()
-	}
+	m.wide.ix.CancelCrawl()
 	m.wide = nil
 }

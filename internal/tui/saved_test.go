@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,10 +130,10 @@ func TestRenameDuringRefresh(t *testing.T) {
 		t.Run(crawlSaw, func(t *testing.T) {
 			m, home := savedModel(t)
 			m.Update(readSaved(t, m))
-			gen := m.global.gen
+			crawl := m.global.run
 			batches := make(chan []indexer.Entry, 1)
 			done := make(chan indexer.CrawlResult, 1)
-			stream := &crawlStream{gen: gen, batches: batches, done: done}
+			stream := &crawlStream{run: crawl, batches: batches, done: done}
 			_, readBatch := m.Update(crawlStartedMsg{stream: stream})
 
 			from := filepath.Join(home, "src", "main.go")
@@ -182,8 +183,8 @@ func TestRefreshCutShort(t *testing.T) {
 	m, home := savedModel(t)
 	loaded(t, m)
 	s, before := m.global, m.global.ix.Len()
-	s.ix.AddCrawlBatch([]indexer.Entry{indexer.NewEntry(filepath.Join(home, "README.md"), 1, 1, false)})
-	if cmd := m.crawlDone(&crawlDoneMsg{gen: s.gen, err: context.Canceled}); cmd != nil {
+	s.ix.AddCrawlBatch(s.run, []indexer.Entry{indexer.NewEntry(filepath.Join(home, "README.md"), 1, 1, false)})
+	if cmd := m.crawlDone(&crawlDoneMsg{run: s.run, err: context.Canceled}); cmd != nil {
 		run(m, cmd)
 	}
 	if s.ix.Len() != before || s.ix.Refreshing() {
@@ -192,6 +193,34 @@ func TestRefreshCutShort(t *testing.T) {
 	saved, err := indexer.Load(m.savedPath)
 	if err != nil || len(saved.Entries) != 4 {
 		t.Errorf("the saved index changed: %d entries, %v", len(saved.Entries), err)
+	}
+}
+
+func TestReplacedGlobalCrawlCannotPublishOrSave(t *testing.T) {
+	m, home := savedModel(t)
+	loaded(t, m)
+	scope := m.global
+	old := scope.run
+	m.startCrawl(scope)
+	current := scope.run
+	revision := scope.ix.Revision()
+
+	send(m, crawlStartedMsg{stream: finishedStream(old, indexer.Stats{})})
+	send(m, batchMsg{run: old, entries: []indexer.Entry{indexer.NewEntry(filepath.Join(home, "stale"), 0, 0, false)}})
+	send(m, crawlDoneMsg{run: old})
+	if !scope.crawling || scope.stream != nil || len(m.indexSaves) != 0 || scope.ix.Revision() != revision {
+		t.Fatal("late messages from the replaced crawl changed the active refresh")
+	}
+
+	fresh := filepath.Join(home, "fresh")
+	scope.stream = finishedStream(current, indexer.Stats{Entries: 1})
+	send(m, batchMsg{run: current, entries: []indexer.Entry{indexer.NewEntry(fresh, 0, 0, false)}})
+	saved, err := indexer.Load(m.savedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.crawling || len(m.indexSaves) != 1 || !slices.Equal(entryPaths(saved.Entries), []string{fresh}) {
+		t.Fatalf("active crawl did not save its snapshot: %q, saves %d", entryPaths(saved.Entries), len(m.indexSaves))
 	}
 }
 
@@ -309,20 +338,21 @@ func TestOneScopeUpdatedOnce(t *testing.T) {
 func TestChdirStopsLocalCrawl(t *testing.T) {
 	m, _ := savedModel(t)
 	loaded(t, m) // LOCAL is src, GLOBAL the home: two scopes, two crawls
-	stopped := false
-	m.local.stop = func() { stopped = true }
+	local := m.local
 	m.chdir(t.TempDir(), "")
-	if !stopped {
-		t.Error("the old LOCAL's crawl goes on")
+	if local.ix.Refreshing() {
+		t.Error("the old LOCAL kept its pending refresh")
+	}
+	_, done := local.run.Start(indexer.CrawlRequest{Root: local.root})
+	if err := (<-done).Err; !errors.Is(err, context.Canceled) {
+		t.Errorf("the old LOCAL finished with %v, want context.Canceled", err)
 	}
 
 	m, home := savedModel(t)
 	m.local.root, m.cwd = home, home
 	loaded(t, m) // one scope
-	stopped = false
-	m.global.stop = func() { stopped = true }
 	m.chdir(t.TempDir(), "")
-	if stopped {
+	if !m.global.ix.Refreshing() {
 		t.Error("leaving the home stopped GLOBAL's crawl")
 	}
 }
@@ -347,11 +377,11 @@ func TestReleaseAfterHomeOnly(t *testing.T) {
 	var released []bool // whether the index was saved by then, per release
 	m.release = func() { _, err := os.Stat(m.savedPath); released = append(released, err == nil) }
 	os.Remove(m.savedPath) //nolint:errcheck,gosec // gone, so a save can be seen
-	run(m, m.crawlDone(&crawlDoneMsg{gen: m.local.gen}))
+	run(m, m.crawlDone(&crawlDoneMsg{run: m.local.run}))
 	if len(released) != 0 {
 		t.Fatal("released after a folder's crawl")
 	}
-	run(m, m.crawlDone(&crawlDoneMsg{gen: m.global.gen}))
+	run(m, m.crawlDone(&crawlDoneMsg{run: m.global.run}))
 	if !slices.Equal(released, []bool{true}) {
 		t.Errorf("releases %v: want one, after the index was saved", released)
 	}
@@ -372,13 +402,13 @@ func TestTabWhileSavedLoads(t *testing.T) {
 		if cmd := m.update(tea.KeyPressMsg{Code: tea.KeyTab}); cmd == nil || !m.globalOn {
 			t.Fatalf("in home %v: Tab did not turn GLOBAL on", inHome)
 		}
-		if m.global.stop != nil {
+		if m.global.run != nil {
 			t.Errorf("in home %v: GLOBAL crawled before the saved index came", inHome)
 		}
 		loaded(t, m)
-		if m.global.stop == nil || m.global.seed == nil || count(m.global.ix, filepath.Join(home, "README.md")) != 1 {
+		if m.global.run == nil || m.global.seed == nil || count(m.global.ix, filepath.Join(home, "README.md")) != 1 {
 			t.Errorf("in home %v: GLOBAL started %v, seeded %v, %d entries: want caught up from the file",
-				inHome, m.global.stop != nil, m.global.seed != nil, m.global.ix.Len())
+				inHome, m.global.run != nil, m.global.seed != nil, m.global.ix.Len())
 		}
 		if inHome != (m.global == m.local) {
 			t.Errorf("in home %v: one scope %v", inHome, m.global == m.local)

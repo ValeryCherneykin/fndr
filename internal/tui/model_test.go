@@ -304,14 +304,14 @@ func TestStaleSearchIsDropped(t *testing.T) {
 // running: a file indexed after the search started must still appear.
 func TestIndexGrowthRefreshesResults(t *testing.T) {
 	m := testModel(t, "/r/a.go")
-	m.local.crawling = true
-	m.local.stream = finishedStream(indexer.Stats{Entries: 2, Skipped: 1})
+	beginFirstCrawl(m)
+	m.local.stream = finishedStream(m.local.run, indexer.Stats{Entries: 2, Skipped: 1})
 	typeText(m, "b")
 	if len(m.results) != 0 {
 		t.Fatalf("results = %q before b.go is indexed", m.resultPaths())
 	}
 
-	send(m, batchMsg{gen: m.crawlGen, entries: []indexer.Entry{indexer.NewEntry("/r/b.go", 0, 0, false)}})
+	send(m, batchMsg{run: m.local.run, entries: []indexer.Entry{indexer.NewEntry("/r/b.go", 0, 0, false)}})
 	if got := m.resultPaths(); len(got) != 1 || got[0] != "/r/b.go" {
 		t.Errorf("results = %q after indexing b.go, want it found", got)
 	}
@@ -332,15 +332,24 @@ func TestSameLengthIndexChangeRefreshesResults(t *testing.T) {
 	}
 }
 
+// beginFirstCrawl makes preloaded test entries act as an early crawl batch.
+func beginFirstCrawl(m *Model) {
+	entries := m.local.ix.Snapshot()
+	m.local.ix = &indexer.Index{}
+	m.local.run = m.local.ix.BeginCrawl(m.ctx)
+	m.local.ix.AddCrawlBatch(m.local.run, entries)
+	m.local.crawling = true
+}
+
 // finishedStream is a crawl stream with no batches left: its next read
 // reports the crawl as done with stats.
-func finishedStream(stats indexer.Stats) *crawlStream {
+func finishedStream(run *indexer.CrawlRun, stats indexer.Stats) *crawlStream {
 	batches := make(chan []indexer.Entry)
 	done := make(chan indexer.CrawlResult, 1)
 	close(batches)
 	done <- indexer.CrawlResult{Stats: stats}
 	close(done)
-	return &crawlStream{batches: batches, done: done}
+	return &crawlStream{run: run, batches: batches, done: done}
 }
 
 // TestViewFillsScreenExactly is the layout guarantee for the whole screen:

@@ -154,7 +154,8 @@ func TestSearchFollowsFolder(t *testing.T) {
 // new crawl starts there, and batches of the old crawl are ignored.
 func TestUpAboveRootRecrawls(t *testing.T) {
 	m, root := browseModel(t, "src")
-	oldGen := m.crawlGen
+	m.startCrawl(m.local)
+	oldRun := m.local.run
 
 	typeText(m, "-")
 	if m.local.root != root || m.cwd != root {
@@ -164,7 +165,7 @@ func TestUpAboveRootRecrawls(t *testing.T) {
 		t.Errorf("crawling=%v indexed=%d, want the new crawl finished with 5 entries", m.local.crawling, m.local.ix.Len())
 	}
 
-	send(m, batchMsg{gen: oldGen, entries: []indexer.Entry{indexer.NewEntry("/stale", 0, 0, false)}})
+	send(m, batchMsg{run: oldRun, entries: []indexer.Entry{indexer.NewEntry("/stale", 0, 0, false)}})
 	if m.local.ix.Len() != 5 {
 		t.Errorf("a batch from the old crawl changed the index: %d entries", m.local.ix.Len())
 	}

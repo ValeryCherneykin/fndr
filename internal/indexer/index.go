@@ -37,6 +37,7 @@ type Index struct {
 	mu       sync.Mutex
 	entries  []Entry
 	revision Revision
+	crawl    *CrawlRun
 	refresh  *pendingRefresh
 }
 

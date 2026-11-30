@@ -144,10 +144,10 @@ func TestRenameDropsTags(t *testing.T) {
 func TestTagAloneIsASearch(t *testing.T) {
 	t.Run("crawl", func(t *testing.T) {
 		m := tagModel(t)
-		m.local.crawling = true
-		m.local.stream = finishedStream(indexer.Stats{})
+		beginFirstCrawl(m)
+		m.local.stream = finishedStream(m.local.run, indexer.Stats{})
 		tag(m, ".rs")
-		send(m, batchMsg{gen: m.crawlGen, entries: []indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)}})
+		send(m, batchMsg{run: m.local.run, entries: []indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)}})
 		if got := m.names(); !slices.Equal(got, []string{"lib.rs"}) {
 			t.Errorf("after the crawl found lib.rs: %q", got)
 		}
@@ -156,20 +156,20 @@ func TestTagAloneIsASearch(t *testing.T) {
 		// The end of the crawl searches again anyway; this is the search
 		// while it runs, hundreds of milliseconds on a real home.
 		m := tagModel(t)
-		m.local.crawling = true
-		m.local.stream = &crawlStream{batches: make(chan []indexer.Entry), done: make(chan indexer.CrawlResult, 1)}
+		beginFirstCrawl(m)
+		m.local.stream = &crawlStream{run: m.local.run}
 		tag(m, ".rs")
-		m.batch(&batchMsg{gen: m.local.gen, entries: []indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)}})
+		m.batch(&batchMsg{run: m.local.run, entries: []indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)}})
 		if !m.searching {
 			t.Error("a batch did not search again: the results stay as they were until the crawl ends")
 		}
 	})
 	t.Run("crawl done", func(t *testing.T) {
 		m := tagModel(t)
-		m.local.crawling = true
+		beginFirstCrawl(m)
 		tag(m, ".rs")
 		m.local.ix.Add([]indexer.Entry{indexer.NewEntry("/r/lib.rs", 0, 0, false)})
-		send(m, crawlDoneMsg{gen: m.local.gen})
+		send(m, crawlDoneMsg{run: m.local.run})
 		if got := m.names(); !slices.Equal(got, []string{"lib.rs"}) {
 			t.Errorf("after the crawl ended: %q", got)
 		}

@@ -84,9 +84,9 @@ func TestViewsAskForFocus(t *testing.T) {
 func TestCatchUpLeavesACrawl(t *testing.T) {
 	m, _ := browseModel(t, "")
 	m.startCrawl(m.local) // never run: under way
-	gen := m.local.gen
+	crawl := m.local.run
 	m.catchUp(time.Now())
-	if m.local.gen != gen || m.local.catchUp {
+	if m.local.run != crawl || m.local.catchUp {
 		t.Error("the crawl under way was replaced by a catch-up")
 	}
 }

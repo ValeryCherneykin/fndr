@@ -195,8 +195,8 @@ func (m *Model) chdir(dir, reveal string) tea.Cmd {
 	if !within(dir, m.local.root) || !m.prune.Reaches(m.local.root, dir) {
 		// A new scope, never this one changed in place: it may be GLOBAL's
 		// too (fndr started in the home), and GLOBAL stays the home.
-		if m.local != m.global && m.local.stop != nil {
-			m.local.stop() // its crawl is no one's any more
+		if m.local != m.global {
+			m.local.ix.CancelCrawl() // its crawl is no one's any more
 		}
 		if dir == m.home && m.global != nil {
 			m.local = m.global // back home: one index again

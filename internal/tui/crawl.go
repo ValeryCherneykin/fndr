@@ -17,11 +17,11 @@ import (
 type (
 	crawlStartedMsg struct{ stream *crawlStream }
 	batchMsg        struct {
-		gen     int
+		run     *indexer.CrawlRun
 		entries []indexer.Entry
 	}
 	crawlDoneMsg struct {
-		gen   int
+		run   *indexer.CrawlRun
 		stats indexer.Stats
 		err   error
 	}
@@ -34,11 +34,8 @@ type scope struct {
 	root string
 	ix   *indexer.Index
 
-	// Every crawl gets a new gen, from one counter for the whole model, and
-	// a message of the crawl names it: a batch of a crawl replaced since,
-	// or of another scope's, cannot leak into this index.
-	gen      int
-	stop     context.CancelFunc
+	// run routes the crawl's messages and shows whether startup scheduled it.
+	run      *indexer.CrawlRun
 	stream   *crawlStream
 	crawling bool
 	skipped  int   // paths the crawl could not read
@@ -65,7 +62,7 @@ type scope struct {
 // at a time by a command, the standard Bubble Tea way to consume a channel:
 // each batchMsg schedules the read of the next one.
 type crawlStream struct {
-	gen     int
+	run     *indexer.CrawlRun
 	batches <-chan []indexer.Entry
 	done    <-chan indexer.CrawlResult
 }
@@ -73,14 +70,9 @@ type crawlStream struct {
 // startCrawl stops any crawl running for s and starts one filling s.ix,
 // which the caller has made fresh.
 func (m *Model) startCrawl(s *scope) tea.Cmd {
-	if s.stop != nil {
-		s.stop()
-	}
-	m.crawlGen++
-	ctx, stop := context.WithCancel(m.ctx)
-	s.gen, s.stop, s.stream = m.crawlGen, stop, nil
+	run := s.ix.BeginCrawl(m.ctx)
+	s.run, s.stream = run, nil
 	s.crawling, s.skipped, s.err = true, 0, nil
-	s.ix.BeginCrawl()
 	req := indexer.CrawlRequest{Root: s.root, Prune: m.prune, Seed: s.seed}
 	if s.catchUp && req.Seed == nil {
 		req.Seed, req.SortSeed = s.ix.Snapshot(), true
@@ -89,10 +81,9 @@ func (m *Model) startCrawl(s *scope) tea.Cmd {
 	if s.prune != nil {
 		req.Prune = s.prune
 	}
-	gen := s.gen
 	return func() tea.Msg {
-		batches, done := req.Start(ctx)
-		return crawlStartedMsg{stream: &crawlStream{gen: gen, batches: batches, done: done}}
+		batches, done := run.Start(req)
+		return crawlStartedMsg{stream: &crawlStream{run: run, batches: batches, done: done}}
 	}
 }
 
@@ -110,11 +101,13 @@ func (m *Model) scopes() []*scope {
 	return ss
 }
 
-// crawled returns the scope whose current crawl is gen, or nil if that
-// crawl has been replaced.
-func (m *Model) crawled(gen int) *scope {
+// crawled routes a message to the scope still consuming that run.
+func (m *Model) crawled(run *indexer.CrawlRun) *scope {
+	if run == nil {
+		return nil
+	}
 	for _, s := range m.scopes() {
-		if s.gen == gen {
+		if s.crawling && s.run == run {
 			return s
 		}
 	}
@@ -124,7 +117,7 @@ func (m *Model) crawled(gen int) *scope {
 // crawlStarted starts pulling batches from a new crawl, unless another one
 // has replaced it before it started; that one's context is canceled.
 func (m *Model) crawlStarted(msg *crawlStartedMsg) tea.Cmd {
-	s := m.crawled(msg.stream.gen)
+	s := m.crawled(msg.stream.run)
 	if s == nil {
 		return nil
 	}
@@ -134,11 +127,11 @@ func (m *Model) crawlStarted(msg *crawlStartedMsg) tea.Cmd {
 
 // batch adds a batch of the crawl to the index and asks for the next one.
 func (m *Model) batch(msg *batchMsg) tea.Cmd {
-	s := m.crawled(msg.gen)
+	s := m.crawled(msg.run)
 	if s == nil {
 		return nil
 	}
-	published := s.ix.AddCrawlBatch(msg.entries)
+	published := s.ix.AddCrawlBatch(msg.run, msg.entries)
 	cmd := s.stream.next()
 	// Refresh results as the index grows, but never queue searches: if one
 	// is running, its reply triggers the next (see searched). A batch of
@@ -153,17 +146,21 @@ func (m *Model) batch(msg *batchMsg) tea.Cmd {
 // of what it refreshed, and searches the complete index. A full crawl of
 // the home is saved for the next start.
 func (m *Model) crawlDone(msg *crawlDoneMsg) tea.Cmd {
-	s := m.crawled(msg.gen)
+	s := m.crawled(msg.run)
 	if s == nil {
 		return nil
 	}
-	s.crawling = false
+	complete := msg.err == nil
+	accepted, replaced := s.ix.FinishCrawl(msg.run, complete)
+	if !accepted {
+		return nil
+	}
+	s.crawling, s.stream = false, nil
 	s.skipped, s.reused = msg.stats.Skipped, msg.stats.Reused
 	if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 		s.err = msg.err
 	}
-	complete := msg.err == nil
-	if s.ix.FinishCrawl(complete) {
+	if replaced {
 		s.seed = nil // in crawl order now: no longer sorted
 	}
 
@@ -187,13 +184,13 @@ func (m *Model) crawlDone(msg *crawlDoneMsg) tea.Cmd {
 func (s *crawlStream) next() tea.Cmd {
 	return func() tea.Msg {
 		if batch, ok := <-s.batches; ok {
-			return batchMsg{gen: s.gen, entries: batch}
+			return batchMsg{run: s.run, entries: batch}
 		}
 		result, ok := <-s.done
 		if !ok {
 			return nil
 		}
-		return crawlDoneMsg{gen: s.gen, stats: result.Stats, err: result.Err}
+		return crawlDoneMsg{run: s.run, stats: result.Stats, err: result.Err}
 	}
 }
 

@@ -80,7 +80,7 @@ func FuzzKeys(f *testing.F) {
 		d.check()
 		for _, s := range append(m.scopes(), m.global) {
 			if s != nil && s.crawling {
-				t.Fatalf("%s is indexing with nothing left to finish it (started %v)", s.root, s.stop != nil)
+				t.Fatalf("%s is indexing with nothing left to finish it (started %v)", s.root, s.run != nil)
 			}
 		}
 		if m.globalOn && m.global == nil {
