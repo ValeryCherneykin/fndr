@@ -128,20 +128,51 @@ func TestRenameDuringRefresh(t *testing.T) {
 	for _, crawlSaw := range []string{"before", "after"} {
 		t.Run(crawlSaw, func(t *testing.T) {
 			m, home := savedModel(t)
-			loaded(t, m)
-			from, to := filepath.Join(home, "src", "main.go"), filepath.Join(home, "src", "app.go")
-			m.updateIndexes([]string{from}, []indexer.Entry{indexer.NewEntry(to, 1, 1, false)})
+			m.Update(readSaved(t, m))
+			gen := m.global.gen
+			stream := &crawlStream{
+				gen:     gen,
+				batches: make(chan []indexer.Entry, 1),
+				done:    make(chan crawlDoneMsg, 1),
+			}
+			_, readBatch := m.Update(crawlStartedMsg{stream: stream})
 
+			from := filepath.Join(home, "src", "main.go")
+			to := filepath.Join(home, "src", "app.go")
+			util := filepath.Join(home, "src", "util.go")
+			checkPaths := func(stage string, wantUtil int) {
+				t.Helper()
+				ix := m.global.ix
+				if newCount, oldCount, utilCount := count(ix, to), count(ix, from), count(ix, util); newCount != 1 || oldCount != 0 || utilCount != wantUtil {
+					t.Errorf("%s: app.go %d, main.go %d, util.go %d; want 1, 0, %d", stage, newCount, oldCount, utilCount, wantUtil)
+				}
+			}
+
+			typeText(m, "main")
+			key(m, 'r', tea.ModCtrl)
+			retype(m, "app.go")
+			if exists(from) || !exists(to) {
+				t.Fatal("rename did not move main.go to app.go on disk")
+			}
+			checkPaths("after rename", 0)
+
+			// util.go is absent from the saved index. It proves that the
+			// late batch was incorporated only when the refresh finished.
 			seen := from
 			if crawlSaw == "after" {
 				seen = to
 			}
-			s := m.global
-			s.next.Add([]indexer.Entry{indexer.NewEntry(seen, 1, 1, false)})
-			m.crawlDone(&crawlDoneMsg{gen: s.gen})
-			if count(s.ix, to) != 1 || count(s.ix, from) != 0 {
-				t.Errorf("after the swap: app.go %d, main.go %d; want 1, 0", count(s.ix, to), count(s.ix, from))
+			stream.batches <- []indexer.Entry{
+				indexer.NewEntry(seen, 1, 1, false),
+				indexer.NewEntry(util, 1, 1, false),
 			}
+			close(stream.batches)
+			stream.done <- crawlDoneMsg{gen: gen}
+			_, readDone := m.Update(readBatch())
+			checkPaths("after late batch", 0)
+
+			run(m, readDone)
+			checkPaths("after publication", 1)
 		})
 	}
 }
