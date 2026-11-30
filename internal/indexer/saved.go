@@ -55,9 +55,8 @@ type Saved struct {
 	// Root is the folder the entries are below, absolute and cleaned.
 	Root string
 
-	// Rules is what the crawl left out (Prune.Rules). The caller compares
-	// it with the rules of now: changed, the saved entries may miss what is
-	// no longer pruned, and the index must be crawled again.
+	// Rules is what the crawl left out (Prune.Rules). LoadFor checks it
+	// before the entries can seed a new crawl.
 	Rules string
 
 	// Entries are below Root, in no particular order: Save sorts a copy.
@@ -124,6 +123,19 @@ func Load(path string) (Saved, error) {
 		return Saved{}, fmt.Errorf("load index %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// LoadFor returns the saved entries when the cache matches root and rules.
+// An incompatible cache returns ErrBadSaved and no entries.
+func LoadFor(path, root, rules string) ([]Entry, error) {
+	saved, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	if saved.Root != root || saved.Rules != rules {
+		return nil, fmt.Errorf("load index %s: %w: root or prune rules changed", path, ErrBadSaved)
+	}
+	return saved.Entries, nil
 }
 
 // encode lays s out as the file holds it (see above).

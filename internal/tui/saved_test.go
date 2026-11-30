@@ -47,7 +47,7 @@ func loaded(t *testing.T, m *Model) tea.Cmd {
 
 func readSaved(t *testing.T, m *Model) savedMsg {
 	t.Helper()
-	msg, ok := loadSaved(m.savedPath)().(savedMsg)
+	msg, ok := loadSaved(m.savedPath, m.home, m.prune.Rules())().(savedMsg)
 	if !ok || msg.err != nil {
 		t.Fatalf("reading the saved index: %+v", msg.err)
 	}
@@ -109,16 +109,37 @@ func entryPaths(es []indexer.Entry) []string {
 	return ps
 }
 
-// TestSavedUnderOtherRules: an index crawled with other folders left out
-// may lack what is searched now: not used, crawled as if there were none.
-func TestSavedUnderOtherRules(t *testing.T) {
-	m, _ := savedModel(t)
-	msg := readSaved(t, m)
-	msg.saved.Rules = "other"
-	m.savedLoaded(&msg)
-	if m.global.ix.Len() != 0 || m.global.ix.Refreshing() || !strings.Contains(m.status(), "indexing") {
-		t.Errorf("GLOBAL %d entries, refreshing %v, status %q: want a plain crawl",
-			m.global.ix.Len(), m.global.ix.Refreshing(), m.status())
+func TestUnusableSavedIndexStartsPlainCrawl(t *testing.T) {
+	for _, name := range []string{"different rules", "different root", "damaged cache"} {
+		t.Run(name, func(t *testing.T) {
+			m, home := savedModel(t)
+			saved := indexer.Saved{Root: home, Rules: m.prune.Rules()}
+			var err error
+			switch name {
+			case "different rules":
+				saved.Rules = "other"
+				err = indexer.Save(m.savedPath, saved)
+			case "different root":
+				saved.Root = t.TempDir()
+				err = indexer.Save(m.savedPath, saved)
+			case "damaged cache":
+				err = os.WriteFile(m.savedPath, []byte("damaged"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := loadSaved(m.savedPath, m.home, m.prune.Rules())()
+			_, crawls := m.Update(msg)
+			if m.global.seed != nil || m.global.ix.Len() != 0 || m.global.ix.Refreshing() || !strings.Contains(m.status(), "indexing") {
+				t.Fatalf("GLOBAL %d entries, refreshing %v, status %q: want a plain crawl",
+					m.global.ix.Len(), m.global.ix.Refreshing(), m.status())
+			}
+			run(m, crawls)
+			fresh := filepath.Join(home, "src", "util.go")
+			if m.global.crawling || count(m.global.ix, fresh) != 1 {
+				t.Errorf("GLOBAL crawl did not finish with %q indexed once", fresh)
+			}
+		})
 	}
 }
 

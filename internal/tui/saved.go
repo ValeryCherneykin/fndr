@@ -19,18 +19,18 @@ import (
 
 // savedMsg carries the saved index, read off the UI goroutine.
 type savedMsg struct {
-	saved indexer.Saved
-	err   error
+	entries []indexer.Entry
+	err     error
 }
 
 // indexSavedMsg reports a save of the home's index.
 type indexSavedMsg struct{ err error }
 
 // loadSaved reads the saved index of the home.
-func loadSaved(path string) tea.Cmd {
+func loadSaved(path, root, rules string) tea.Cmd {
 	return func() tea.Msg {
-		s, err := indexer.Load(path)
-		return savedMsg{saved: s, err: err}
+		entries, err := indexer.LoadFor(path, root, rules)
+		return savedMsg{entries: entries, err: err}
 	}
 }
 
@@ -43,8 +43,7 @@ func loadSaved(path string) tea.Cmd {
 // in the milliseconds the read took. A scope whose crawl has started is
 // left to it.
 func (m *Model) savedLoaded(msg *savedMsg) tea.Cmd {
-	s := msg.saved
-	usable := msg.err == nil && s.Root == m.home && s.Rules == m.prune.Rules()
+	usable := msg.err == nil
 
 	m.savedPending = false // nothing reads it once global is made, below; kept true to what is
 	var cmds []tea.Cmd
@@ -62,14 +61,14 @@ func (m *Model) savedLoaded(msg *savedMsg) tea.Cmd {
 	// would be searched empty until fndr is started again.
 	if m.global.run == nil {
 		if usable {
-			m.global.ix.Add(s.Entries)
-			m.global.seed = s.Entries
+			m.global.ix.Add(msg.entries)
+			m.global.seed = msg.entries
 		}
 		cmds = append(cmds, m.startCrawl(m.global))
 	}
 	if m.local != m.global && m.local.run == nil {
 		if usable && m.local.ix.Len() == 0 && within(m.local.root, m.home) && m.prune.Reaches(m.home, m.local.root) {
-			m.local.ix.Add(indexer.Under(s.Entries, m.local.root))
+			m.local.ix.Add(indexer.Under(msg.entries, m.local.root))
 		}
 		cmds = append(cmds, m.startCrawl(m.local))
 	}

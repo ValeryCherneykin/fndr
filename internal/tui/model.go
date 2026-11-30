@@ -275,7 +275,7 @@ func (m *Model) Init() tea.Cmd {
 		// The crawls start once the saved index is read (savedLoaded):
 		// started now, they would fill the indexes it is meant to fill.
 		m.savedPending = true
-		return tea.Batch(m.load(m.cwd), loadSaved(m.savedPath), passthrough)
+		return tea.Batch(m.load(m.cwd), loadSaved(m.savedPath, m.home, m.prune.Rules()), passthrough)
 	}
 	return tea.Batch(m.load(m.cwd), m.startCrawl(m.local), passthrough)
 }
