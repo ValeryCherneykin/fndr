@@ -177,6 +177,30 @@ func TestRenameDuringRefresh(t *testing.T) {
 	}
 }
 
+func TestRenameDuringFirstCrawl(t *testing.T) {
+	m, home := browseModel(t, "src")
+	beginFirstCrawl(m)
+	m.local.stream = finishedStream(m.local.run, indexer.Stats{})
+	from := filepath.Join(home, "src", "main.go")
+	to := filepath.Join(home, "src", "app.go")
+
+	typeText(m, "main")
+	key(m, 'r', tea.ModCtrl)
+	retype(m, "app.go")
+	if exists(from) || !exists(to) {
+		t.Fatal("rename did not move main.go to app.go on disk")
+	}
+
+	send(m, batchMsg{run: m.local.run, entries: []indexer.Entry{
+		indexer.NewEntry(from, 1, 1, false),
+		indexer.NewEntry(to, 1, 1, false),
+	}})
+	ix := m.local.ix
+	if oldCount, newCount := count(ix, from), count(ix, to); oldCount != 0 || newCount != 1 {
+		t.Errorf("after first crawl: main.go %d, app.go %d, want 0 and 1", oldCount, newCount)
+	}
+}
+
 // TestRefreshCutShort: a crawl that did not finish replaces nothing, and
 // saves nothing: a part of the home is not the home.
 func TestRefreshCutShort(t *testing.T) {

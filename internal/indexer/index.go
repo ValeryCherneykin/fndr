@@ -28,8 +28,8 @@ var lastRevision atomic.Uint64
 // The zero value is an empty index ready to use. An Index must not be copied
 // after first use, because it contains a mutex.
 type Index struct {
-	// mu guards the revision, the entries slice header and the pending
-	// refresh. Published entries are immutable.
+	// mu guards the revision, the entries slice header and crawl state.
+	// Published entries are immutable.
 	//
 	// A plain Mutex rather than an RWMutex: Snapshot, Len and Add hold it for
 	// nanoseconds, and for sections that short RWMutex's extra bookkeeping
@@ -39,6 +39,7 @@ type Index struct {
 	revision Revision
 	crawl    *CrawlRun
 	refresh  *pendingRefresh
+	initial  *initialCrawlChanges
 }
 
 // Add appends a batch to the index. The batch slice itself is not retained,
@@ -81,23 +82,36 @@ func (ix *Index) Update(remove []string, add []Entry) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 
-	if ix.refresh != nil {
+	var replace map[string]struct{}
+	switch {
+	case ix.refresh != nil:
 		ix.refresh.record(remove, add)
+	case ix.crawl != nil:
+		replace = ix.rememberInitialChange(remove, add)
 	}
-	if len(remove) == 0 {
+	if len(remove) == 0 && len(replace) == 0 {
 		ix.appendBatch(add)
 		return
 	}
 
-	// A fresh array, never the old one: filtering in place would shift
-	// entries under the feet of every snapshot that points at it.
-	kept := make([]Entry, 0, len(ix.entries)+len(add))
+	var kept []Entry
 	for i := range ix.entries {
-		if !underAny(ix.entries[i].Path, remove) {
-			kept = append(kept, ix.entries[i])
+		entry := ix.entries[i]
+		if _, replaced := replace[entry.Path]; replaced || underAny(entry.Path, remove) {
+			// A fresh array keeps existing snapshots immutable. Allocate
+			// only when a visible entry actually needs to be removed.
+			if kept == nil {
+				kept = make([]Entry, 0, len(ix.entries)+len(add)-1)
+				kept = append(kept, ix.entries[:i]...)
+			}
+		} else if kept != nil {
+			kept = append(kept, entry)
 		}
 	}
-	if len(kept) == len(ix.entries) && len(add) == 0 {
+	if kept == nil {
+		if len(add) != 0 {
+			ix.appendBatch(add)
+		}
 		return
 	}
 	kept = append(kept, add...)

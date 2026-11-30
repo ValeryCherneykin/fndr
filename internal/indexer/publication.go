@@ -2,8 +2,35 @@ package indexer
 
 import (
 	"context"
+	"maps"
 	"slices"
 )
+
+type initialCrawlChanges struct {
+	remove []string
+	added  map[string]struct{}
+}
+
+func (ix *Index) rememberInitialChange(remove []string, add []Entry) map[string]struct{} {
+	if ix.initial == nil {
+		ix.initial = &initialCrawlChanges{}
+	}
+	changes := ix.initial
+	changes.remove = append(changes.remove, remove...)
+	if len(add) == 0 {
+		return nil
+	}
+	replace := make(map[string]struct{}, len(add))
+	for _, entry := range add {
+		replace[entry.Path] = struct{}{}
+	}
+	if changes.added == nil {
+		changes.added = replace
+	} else {
+		maps.Copy(changes.added, replace)
+	}
+	return replace
+}
 
 type pendingRefresh struct {
 	entries []Entry
@@ -52,7 +79,7 @@ func (ix *Index) cancelCrawl() {
 	if ix.crawl != nil {
 		ix.crawl.cancel()
 	}
-	ix.crawl, ix.refresh = nil, nil
+	ix.crawl, ix.refresh, ix.initial = nil, nil, nil
 }
 
 // Refreshing reports whether the current crawl is building a replacement.
@@ -77,7 +104,23 @@ func (ix *Index) AddCrawlBatch(run *CrawlRun, batch []Entry) bool {
 		ix.refresh.entries = append(ix.refresh.entries, batch...)
 		return false
 	}
-	ix.appendBatch(batch)
+	if ix.initial == nil {
+		ix.appendBatch(batch)
+		return true
+	}
+
+	before := len(ix.entries)
+	for _, entry := range batch {
+		// A removed directory suppresses its subtree. Added paths are
+		// exact matches so the crawl can still find other children.
+		if _, added := ix.initial.added[entry.Path]; !added && !underAny(entry.Path, ix.initial.remove) {
+			ix.entries = append(ix.entries, entry)
+		}
+	}
+	if len(ix.entries) == before {
+		return false
+	}
+	ix.revision = Revision(lastRevision.Add(1))
 	return true
 }
 

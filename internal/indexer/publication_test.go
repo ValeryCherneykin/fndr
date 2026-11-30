@@ -77,6 +77,30 @@ func TestFirstCrawlPublishesBatchesImmediately(t *testing.T) {
 	}
 }
 
+func TestFirstCrawlKeepsFileChangesAcrossLateBatches(t *testing.T) {
+	var ix Index
+	run := ix.BeginCrawl(t.Context())
+	ix.AddCrawlBatch(run, entries("/old/seen", "/new/seen"))
+	before := ix.Snapshot()
+	ix.Update([]string{"/old"}, entries("/new", "/new/seen"))
+	ix.Update(nil, entries("/made"))
+	revision := ix.Revision()
+
+	if ix.AddCrawlBatch(run, entries("/old/late", "/new/seen", "/made")) || ix.Revision() != revision {
+		t.Fatal("a batch containing only obsolete or duplicate paths changed the visible snapshot")
+	}
+	if !ix.AddCrawlBatch(run, entries("/new/other", "/made/child", "/unrelated")) {
+		t.Fatal("unaffected entries did not become visible during the first crawl")
+	}
+	want := []string{"/new", "/new/seen", "/made", "/new/other", "/made/child", "/unrelated"}
+	if got := paths(ix.Snapshot()); !slices.Equal(got, want) {
+		t.Errorf("first crawl: got %q, want %q", got, want)
+	}
+	if got := paths(before); !slices.Equal(got, []string{"/old/seen", "/new/seen"}) {
+		t.Errorf("original snapshot changed: %q", got)
+	}
+}
+
 func TestReplacedCrawlCannotPublish(t *testing.T) {
 	var ix Index
 	ix.Add(entries("/visible"))
