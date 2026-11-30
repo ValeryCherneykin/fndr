@@ -223,7 +223,7 @@ func (m *Model) chdir(dir, reveal string) tea.Cmd {
 // against a crawl of the folder in the hundred milliseconds.
 func (m *Model) fromGlobal(dir string) []indexer.Entry {
 	g := m.global
-	if g == nil || g.err != nil || (g.crawling && g.next == nil) ||
+	if g == nil || g.err != nil || (g.crawling && !g.ix.Refreshing()) ||
 		!within(dir, g.root) || !m.prune.Reaches(g.root, dir) {
 		return nil
 	}

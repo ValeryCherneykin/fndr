@@ -115,9 +115,9 @@ func TestSavedUnderOtherRules(t *testing.T) {
 	msg := readSaved(t, m)
 	msg.saved.Rules = "other"
 	m.savedLoaded(&msg)
-	if m.global.ix.Len() != 0 || m.global.next != nil || !strings.Contains(m.status(), "indexing") {
+	if m.global.ix.Len() != 0 || m.global.ix.Refreshing() || !strings.Contains(m.status(), "indexing") {
 		t.Errorf("GLOBAL %d entries, refreshing %v, status %q: want a plain crawl",
-			m.global.ix.Len(), m.global.next != nil, m.status())
+			m.global.ix.Len(), m.global.ix.Refreshing(), m.status())
 	}
 }
 
@@ -183,12 +183,12 @@ func TestRefreshCutShort(t *testing.T) {
 	m, home := savedModel(t)
 	loaded(t, m)
 	s, before := m.global, m.global.ix.Len()
-	s.next.Add([]indexer.Entry{indexer.NewEntry(filepath.Join(home, "README.md"), 1, 1, false)})
+	s.ix.AddCrawlBatch([]indexer.Entry{indexer.NewEntry(filepath.Join(home, "README.md"), 1, 1, false)})
 	if cmd := m.crawlDone(&crawlDoneMsg{gen: s.gen, err: context.Canceled}); cmd != nil {
 		run(m, cmd)
 	}
-	if s.ix.Len() != before || s.next != nil {
-		t.Errorf("index %d entries (was %d), refresh left %v", s.ix.Len(), before, s.next != nil)
+	if s.ix.Len() != before || s.ix.Refreshing() {
+		t.Errorf("index %d entries (was %d), refresh left %v", s.ix.Len(), before, s.ix.Refreshing())
 	}
 	saved, err := indexer.Load(m.savedPath)
 	if err != nil || len(saved.Entries) != 4 {
@@ -231,9 +231,9 @@ func TestChdirTakesFromGlobal(t *testing.T) {
 	gone := filepath.Join(home, "src", "gone.go")
 
 	cmd := m.up()
-	if m.local.root != home || count(m.local.ix, gone) != 1 || m.local.next == nil {
+	if m.local.root != home || count(m.local.ix, gone) != 1 || !m.local.ix.Refreshing() {
 		t.Fatalf("after up: root %q, gone.go %d, refreshing %v; want the home from GLOBAL",
-			m.local.root, count(m.local.ix, gone), m.local.next != nil)
+			m.local.root, count(m.local.ix, gone), m.local.ix.Refreshing())
 	}
 	if strings.Contains(m.status(), "indexing") {
 		t.Errorf("status %q: what is searched is whole", m.status())
@@ -265,7 +265,7 @@ func TestChdirTakesFromGlobal(t *testing.T) {
 		m.global.ix.Add([]indexer.Entry{indexer.NewEntry(filepath.Join(src, "main.go"), 1, 1, false)})
 		m.local.root = filepath.Join(home, "elsewhere") // as if started there
 		m.chdir(src, "")
-		if m.local.ix.Len() != 0 || m.local.next != nil {
+		if m.local.ix.Len() != 0 || m.local.ix.Refreshing() {
 			t.Errorf("LOCAL took %d entries from a crawl under way", m.local.ix.Len())
 		}
 	})

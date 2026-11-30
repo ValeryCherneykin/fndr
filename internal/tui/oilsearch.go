@@ -39,7 +39,7 @@ type oilSearch struct {
 // oilFromSearch loads the results of the search on screen for OIL, all of
 // them, off the UI goroutine.
 func (m *Model) oilFromSearch() tea.Cmd {
-	if sc := m.current(); sc.crawling && sc.next == nil {
+	if sc := m.current(); sc.crawling && !sc.ix.Refreshing() {
 		// The first crawl is still finding things: a buffer now would be
 		// a part, and ggdG over a part is not what was asked for.
 		m.setNotice("still indexing: ctrl+o once the search has everything", true)

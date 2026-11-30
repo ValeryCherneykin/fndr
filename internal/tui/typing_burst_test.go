@@ -43,10 +43,13 @@ func BenchmarkTypingBurst(b *testing.B) {
 							m.Update(tea.WindowSizeMsg{Width: 160, Height: 45})
 							if crawl {
 								m.local.crawling = true
-								m.local.next = &indexer.Index{}
+								m.local.ix.BeginCrawl()
 								m.local.stream = &crawlStream{}
 							}
 							view, canceled, concurrent := typingBurst(b, m, batch)
+							if crawl {
+								m.local.ix.FinishCrawl(false)
+							}
 							views = append(views, view)
 							cancels = append(cancels, canceled...)
 							peak = max(peak, concurrent)

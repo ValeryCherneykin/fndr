@@ -118,8 +118,5 @@ func (m *Model) updateIndexes(remove []string, add []indexer.Entry) {
 		// saved in a form the next start can read.
 		add := slices.DeleteFunc(slices.Clone(add), func(e indexer.Entry) bool { return !within(e.Path, s.root) })
 		s.ix.Update(remove, add)
-		if s.next != nil {
-			s.changes = append(s.changes, change{remove, add}) // see scope.next
-		}
 	}
 }

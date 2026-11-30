@@ -172,7 +172,7 @@ func (m *Model) viewStatus() string {
 	if !m.browsing() {
 		count = humanCount(m.total) + "/" + count
 	}
-	if s.crawling && s.next == nil { // a refresh is quiet: what is searched is whole
+	if s.crawling && !s.ix.Refreshing() { // a refresh is quiet: what is searched is whole
 		count = "indexing " + count
 	} else if m.browsing() && m.cursor < len(m.results) {
 		count = fmt.Sprintf("%d/%d", m.cursor+1, len(m.results))

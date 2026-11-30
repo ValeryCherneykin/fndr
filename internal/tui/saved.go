@@ -12,8 +12,7 @@ import (
 // The index of the home is saved after every full crawl of it and read at
 // the next start, so search works at once instead of after a crawl. Both
 // scopes start from it: GLOBAL whole, LOCAL with the part below its folder.
-// Then each is crawled in the background, as always, into an index of its
-// own that replaces the saved one when complete (see scope.next): what
+// Then each is crawled in the background into a replacement snapshot: what
 // changed while fndr was closed shows up within a crawl, and until then
 // the user searches what was there last time.
 //
@@ -27,13 +26,6 @@ type savedMsg struct {
 
 // indexSavedMsg reports a save of the home's index.
 type indexSavedMsg struct{ err error }
-
-// change is an edit made to an index while a crawl was refreshing it,
-// replayed on the crawl's index before it replaces the old one.
-type change struct {
-	remove []string
-	add    []indexer.Entry
-}
 
 // loadSaved reads the saved index of the home.
 func loadSaved(path string) tea.Cmd {
