@@ -127,24 +127,33 @@ func (m *Model) newBatchID() string {
 	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.Itoa(m.batchSeq)
 }
 
-// begin writes down in, the change id is about to make, before it starts:
+func (j journaled) transactionLog() mutation.TransactionLog {
+	if j.path == "" {
+		return nil
+	}
+	return j
+}
+
+// Begin writes down in, the change id is about to make, before it starts:
 // called from the change's command, as it writes and syncs to the disk.
 // With no journal, nothing: a crash then loses only the undo.
-func (j journaled) begin(in mutation.Intent) error {
+func (j journaled) Begin(in mutation.Intent) error {
 	if j.path == "" {
 		return nil
 	}
 	return appendRecord(j.path, record{Begin: &begun{ID: j.id, Time: time.Now(), Intent: in}})
 }
 
-func (j journaled) finish(steps []mutation.Step) error {
+// Finish records completed steps for undo, including a partially applied batch.
+func (j journaled) Finish(steps []mutation.Step) error {
 	if j.path == "" {
 		return nil
 	}
 	return appendRecord(j.path, record{Batch: &batch{ID: j.id, Time: time.Now(), Steps: steps}})
 }
 
-func (j journaled) prepare(files []mutation.PreparedFile) error {
+// Prepared records file identities for recovery before writes reach their destinations.
+func (j journaled) Prepared(files []mutation.PreparedFile) error {
 	if j.path == "" {
 		return nil
 	}

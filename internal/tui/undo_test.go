@@ -219,7 +219,7 @@ func crashedRename(t *testing.T, root, path string, pid int) string {
 	if err := os.Rename(filepath.Join(dir, "util.go"), in.Ops[0].Temp); err != nil {
 		t.Fatal(err)
 	}
-	if err := (journaled{path: path, id: "cut"}).begin(in); err != nil {
+	if err := (journaled{path: path, id: "cut"}).Begin(in); err != nil {
 		t.Fatal(err)
 	}
 	return in.Ops[0].Temp
@@ -277,10 +277,10 @@ func TestRecoverUsesPreparedWrite(t *testing.T) {
 				{Kind: mutation.OpCreate, To: "new.md"},
 			})
 			in.PID = deadPID(t)
-			if err := j.begin(in); err != nil {
+			if err := j.Begin(in); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := mutation.RunIntent(t.Context(), in, nil, nil, j.prepare); err != nil {
+			if _, err := mutation.RunIntent(t.Context(), in, nil, nil, j.Prepared); err != nil {
 				t.Fatal(err)
 			}
 			for _, name := range []string{"copy.md", "new.md"} {
@@ -413,7 +413,7 @@ func TestRecoverReadsAgain(t *testing.T) {
 	in := mutation.Prepare(root, mutation.Plan{{Kind: mutation.OpCopy, From: "README.md", To: "README copy.md"}})
 	in.PID = pid
 	in.Ops[0].Temp = ""
-	if err := (journaled{path: path, id: "cut"}).begin(in); err != nil {
+	if err := (journaled{path: path, id: "cut"}).Begin(in); err != nil {
 		t.Fatal(err)
 	}
 	send(m, recoverJournal(path)())

@@ -143,14 +143,9 @@ func renameEntry(dir string, op mutation.Op, prune *indexer.Prune, j journaled) 
 		plan := mutation.Plan{op}
 		// No trash: a plan without deletes never asks for one.
 		made := madeOnTheWay(dir, plan)
-		in := mutation.Prepare(dir, plan)
-		if err := j.begin(in); err != nil {
-			msg.err = fmt.Errorf("journal: %w", err) // refused before anything is done, as in OIL
-			return msg
-		}
-		steps, err := mutation.RunIntent(context.Background(), in, nil, nil, nil)
-		msg.journalErr = j.finish(steps)
-		msg.err, msg.done, msg.steps = err, plan[:len(steps)], steps
+		result, err := mutation.Execute(context.Background(), dir, plan, nil, nil, j.transactionLog())
+		msg.steps, msg.err, msg.journalErr = result.Steps, err, result.JournalErr
+		msg.done = plan[:len(result.Steps)]
 		msg.remove, msg.add = indexChanges(dir, msg.done, nil, prune, made)
 		return msg
 	}

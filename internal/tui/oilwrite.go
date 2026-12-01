@@ -177,20 +177,9 @@ func applyPlan(ctx context.Context, dir string, plan mutation.Plan, quit bool, s
 			return msg
 		}
 		made := madeOnTheWay(dir, plan)
-		in := mutation.Prepare(dir, plan)
-		if err := j.begin(in); err != nil {
-			// Refused, before anything is done: what is not written down
-			// could not be put right after a crash.
-			msg.err = fmt.Errorf("journal: %w", err)
-			return msg
-		}
-		var save func([]mutation.PreparedFile) error
-		if j.path != "" {
-			save = j.prepare
-		}
-		steps, err := mutation.RunIntent(ctx, in, trash, prog, save)
-		msg.journalErr = j.finish(steps)
-		msg.done, msg.steps, msg.err = plan[:len(steps)], steps, err // Run goes in the plan's order
+		result, err := mutation.Execute(ctx, dir, plan, trash, prog, j.transactionLog())
+		msg.steps, msg.err, msg.journalErr = result.Steps, err, result.JournalErr
+		msg.done = plan[:len(result.Steps)]
 		msg.remove, msg.add = indexChanges(dir, msg.done, snap, prune, made)
 		return msg
 	}
