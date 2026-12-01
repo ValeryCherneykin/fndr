@@ -15,6 +15,7 @@ import (
 	"github.com/ValeryCherneykin/fndr/internal/filter"
 	"github.com/ValeryCherneykin/fndr/internal/frecency"
 	"github.com/ValeryCherneykin/fndr/internal/indexer"
+	"github.com/ValeryCherneykin/fndr/internal/mutation"
 	"github.com/ValeryCherneykin/fndr/internal/search"
 	"github.com/ValeryCherneykin/fndr/internal/tmux"
 )
@@ -50,13 +51,12 @@ type Model struct {
 	execAfter []string
 	making    string // ctrl+s offered to make this folder: y makes it, enter opens the selection
 
-	// ctrl+z (undo.go): the journal of changes ("": kept in batches and
-	// undoneIDs, while fndr runs), a batch offered to take back.
-	journal   string
-	batches   []batch
-	undoneIDs []string
-	batchSeq  int
-	undoing   *undoState
+	// ctrl+z (undo.go): the journal of changes ("": kept in batches
+	// while fndr runs), a batch offered to take back.
+	journal  string
+	batches  []mutation.Batch
+	batchSeq int
+	undoing  *undoState
 
 	// Copies in the background (tasks.go): queued, the first under way;
 	// whether the progress ticks come; quitting asked (leaving), waiting

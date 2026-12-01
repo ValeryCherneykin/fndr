@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ValeryCherneykin/fndr/internal/journal"
+	"github.com/ValeryCherneykin/fndr/internal/mutation"
 )
 
 // copyPlanned is OIL with the plan to copy src/ (2 files) to lib/ shown.
@@ -175,15 +175,9 @@ func TestCopyJournalIsReadyBeforeExit(t *testing.T) {
 	typeText(m, "w")
 
 	msgs := runCmd(run)
-	recs, err := journal.Read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cutOff(recs)) != 0 {
-		t.Fatal("copy completed before its journal record")
-	}
-	if _, ok := lastBatch(recs); !ok {
-		t.Fatal("copy missing from undo journal")
+	b, ok, err := mutation.LastUndoable(path)
+	if err != nil || !ok || len(b.Steps) != 1 || b.Steps[0].Kind != mutation.OpCopy || b.Steps[0].To != filepath.Join(root, "lib") {
+		t.Fatalf("copy not committed to undo journal before exit: %+v, %v", b, err)
 	}
 	var quit bool
 	for _, msg := range msgs {

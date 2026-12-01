@@ -166,21 +166,6 @@ func TestUndoPasteDropsOffer(t *testing.T) {
 	}
 }
 
-// TestLastBatch: the newest batch not undone; a record no fndr wrote (or
-// a newer one did) is passed over, not the end of the rest.
-func TestLastBatch(t *testing.T) {
-	enc := func(r record) []byte { b, _ := json.Marshal(r); return b } //nolint:errcheck // test
-	a := batch{ID: "a", Steps: []mutation.Step{{Kind: mutation.OpCreate, To: "/x"}}}
-	b := batch{ID: "b", Steps: a.Steps}
-	recs := [][]byte{enc(record{Batch: &a}), []byte("{not json"), enc(record{Batch: &b}), enc(record{Undone: "b"}), []byte(`{"future":1}`)}
-	if got, ok := lastBatch(recs); !ok || got.ID != "a" {
-		t.Errorf("got %q %v, want a", got.ID, ok)
-	}
-	if _, ok := lastBatch(append(recs, enc(record{Undone: "a"}))); ok {
-		t.Error("both undone, and something offered")
-	}
-}
-
 func TestWhen(t *testing.T) {
 	now := time.Date(2026, 11, 15, 18, 0, 0, 0, time.Local)
 	for at, want := range map[time.Time]string{
@@ -219,7 +204,7 @@ func crashedRename(t *testing.T, root, path string, pid int) string {
 	if err := os.Rename(filepath.Join(dir, "util.go"), in.Ops[0].Temp); err != nil {
 		t.Fatal(err)
 	}
-	if err := (journaled{path: path, id: "cut"}).Begin(in); err != nil {
+	if err := (mutation.BatchLog{Path: path, ID: "cut"}).Begin(in); err != nil {
 		t.Fatal(err)
 	}
 	return in.Ops[0].Temp
@@ -271,7 +256,7 @@ func TestRecoverUsesPreparedWrite(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", "")
 			m, root := browseModel(t, "")
 			m.journal = filepath.Join(t.TempDir(), "journal")
-			j := journaled{path: m.journal, id: "cut"}
+			j := mutation.BatchLog{Path: m.journal, ID: "cut"}
 			in := mutation.Prepare(root, mutation.Plan{
 				{Kind: mutation.OpCopy, From: "README.md", To: "copy.md"},
 				{Kind: mutation.OpCreate, To: "new.md"},
@@ -372,20 +357,6 @@ func TestStartRecovers(t *testing.T) {
 	}
 }
 
-// TestCutOff: a change begun and ended is not cut off; one only begun is.
-func TestCutOff(t *testing.T) {
-	enc := func(r record) []byte { b, _ := json.Marshal(r); return b } //nolint:errcheck // test
-	recs := [][]byte{
-		enc(record{Begin: &begun{ID: "a"}}),
-		enc(record{Begin: &begun{ID: "b"}}),
-		enc(record{Batch: &batch{ID: "a"}}),
-		[]byte("{torn"),
-	}
-	if got := cutOff(recs); len(got) != 1 || got[0].ID != "b" {
-		t.Errorf("cut off: %+v, want b alone", got)
-	}
-}
-
 // TestRecoverReadsAgain: a copy cut off leaves a hidden half copy, in the
 // listing read at start; recovery takes it away, and the listing with it,
 // though there is nothing to say: the copy never was.
@@ -413,7 +384,7 @@ func TestRecoverReadsAgain(t *testing.T) {
 	in := mutation.Prepare(root, mutation.Plan{{Kind: mutation.OpCopy, From: "README.md", To: "README copy.md"}})
 	in.PID = pid
 	in.Ops[0].Temp = ""
-	if err := (journaled{path: path, id: "cut"}).Begin(in); err != nil {
+	if err := (mutation.BatchLog{Path: path, ID: "cut"}).Begin(in); err != nil {
 		t.Fatal(err)
 	}
 	send(m, recoverJournal(path)())
@@ -441,11 +412,10 @@ func TestRecoverNothingCostsNothing(t *testing.T) {
 // renamed file under the undo's hidden name, the undo begun.
 func crashedUndo(t *testing.T, path string, pid int) (hiddenName string) {
 	t.Helper()
-	recs, err := journal.Read(path)
+	b, ok, err := mutation.LastUndoable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, ok := lastBatch(recs)
 	if !ok || len(b.Steps) != 1 {
 		t.Fatalf("no batch of one step to undo: %+v", b)
 	}
@@ -454,7 +424,7 @@ func crashedUndo(t *testing.T, path string, pid int) (hiddenName string) {
 	if err := os.Rename(s.To, hiddenName); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendRecord(path, record{Undoing: &undoing{ID: b.ID, PID: pid}}); err != nil {
+	if err := appendLegacyUndoing(path, b.ID, pid); err != nil {
 		t.Fatal(err)
 	}
 	return hiddenName
@@ -516,28 +486,6 @@ func TestUndoUnderWayLeftAlone(t *testing.T) {
 	}
 }
 
-// TestUndosCutOff: an undo is over once undone or put right; a second
-// undo of the same batch begun after is a new one.
-func TestUndosCutOff(t *testing.T) {
-	enc := func(r record) []byte { b, _ := json.Marshal(r); return b } //nolint:errcheck // test
-	steps := []mutation.Step{{Kind: mutation.OpRename, From: "/a", To: "/b"}}
-	recs := [][]byte{
-		enc(record{Batch: &batch{ID: "x", Steps: steps}}),
-		enc(record{Undoing: &undoing{ID: "x", PID: 1}}),
-		enc(record{Recovered: "x"}),
-		enc(record{Batch: &batch{ID: "y", Steps: steps}}),
-		enc(record{Undoing: &undoing{ID: "y", PID: 2}}),
-		enc(record{Undone: "y"}),
-		enc(record{Undoing: &undoing{ID: "x", PID: 3}}),
-	}
-	if got := undosCutOff(recs[:len(recs)-1]); len(got) != 0 {
-		t.Errorf("all over, and %+v", got)
-	}
-	if got := undosCutOff(recs); len(got) != 1 || got[0].ID != "x" || got[0].PID != 3 || len(got[0].steps) != 1 {
-		t.Errorf("x begun again: %+v", got)
-	}
-}
-
 // TestUndoCutOffEarly: an undo cut off before it hid anything is still
 // said: part of the batch may be back, and ctrl+z finishes it.
 func TestUndoCutOffEarly(t *testing.T) {
@@ -545,13 +493,36 @@ func TestUndoCutOffEarly(t *testing.T) {
 	m, _ := renameModel(t)
 	m.journal = path
 	retype(m, "src/tools.go")
-	recs, _ := journal.Read(path)
-	b, _ := lastBatch(recs)
-	if err := appendRecord(path, record{Undoing: &undoing{ID: b.ID, PID: deadPID(t)}}); err != nil {
+	b, ok, err := mutation.LastUndoable(path)
+	if err != nil || !ok {
+		t.Fatalf("missing batch: %v", err)
+	}
+	if err := appendLegacyUndoing(path, b.ID, deadPID(t)); err != nil {
 		t.Fatal(err)
 	}
 	send(m, recoverJournal(path)())
 	if m.notice != "an undo was cut off last time — ctrl+z finishes the undo" {
 		t.Errorf("notice %q", m.notice)
+	}
+}
+
+// An interrupted undo from v1.2.0 must remain recoverable.
+func appendLegacyUndoing(path, id string, pid int) error {
+	data, err := json.Marshal(map[string]any{"undoing": map[string]any{"id": id, "pid": pid}})
+	if err != nil {
+		return err
+	}
+	return journal.Append(path, data)
+}
+
+func TestRecoveryReadErrorIsVisible(t *testing.T) {
+	m, _ := browseModel(t, "")
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.WriteFile(path, []byte("unexpected journal format\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(m, recoverJournal(path)())
+	if !m.noticeErr || !strings.Contains(m.notice, "journal:") {
+		t.Fatalf("recovery notice: %q", m.notice)
 	}
 }
