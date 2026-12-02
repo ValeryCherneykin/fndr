@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/ValeryCherneykin/fndr/internal/app"
 	"github.com/ValeryCherneykin/fndr/internal/indexer"
 	"github.com/ValeryCherneykin/fndr/internal/mutation"
 )
@@ -142,11 +143,10 @@ func renameEntry(dir string, op mutation.Op, prune *indexer.Prune, j journaled) 
 		defer endWrite()
 		plan := mutation.Plan{op}
 		// No trash: a plan without deletes never asks for one.
-		made := madeOnTheWay(dir, plan)
-		result, err := mutation.Execute(context.Background(), dir, plan, nil, nil, j.transactionLog())
+		result, err := app.ExecuteMutation(context.Background(), dir, plan, nil, nil, j.transactionLog(), prune)
 		msg.steps, msg.err, msg.journalErr = result.Steps, err, result.JournalErr
 		msg.done = plan[:len(result.Steps)]
-		msg.remove, msg.add = indexChanges(dir, msg.done, nil, prune, made)
+		msg.remove, msg.add = result.Remove, result.Add
 		return msg
 	}
 }

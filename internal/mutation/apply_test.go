@@ -5,9 +5,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -406,5 +408,53 @@ func TestTrashName(t *testing.T) {
 		if got := trashName(tt.stem, tt.ext, tt.i, tt.room); got != tt.want {
 			t.Errorf("trashName(%q, %q, %d, %d) = %q, want %q", tt.stem, tt.ext, tt.i, tt.room, got, tt.want)
 		}
+	}
+}
+
+func TestMoveAcrossFilesystemsPreservesSource(t *testing.T) {
+	volume := os.Getenv("FNDR_TEST_OTHER_VOLUME")
+	if volume == "" && runtime.GOOS == "linux" {
+		volume = "/dev/shm"
+	}
+	if volume == "" {
+		t.Skip("set FNDR_TEST_OTHER_VOLUME to a writable second filesystem")
+	}
+	dir := tree(t, "source")
+	other, err := os.MkdirTemp(volume, "fndr-cross-device-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(other); err != nil { //nolint:gosec // other is a fresh test directory
+			t.Error(err)
+		}
+	})
+	srcID, err := idOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstInfo, err := os.Stat(other) //nolint:gosec // other is a fresh test directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstID, err := fileID(dstInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcID.Dev == dstID.Dev {
+		t.Skip("source and destination are on the same filesystem")
+	}
+
+	to := filepath.Join(other, "parent", "moved")
+	plan := Plan{{Kind: OpRename, From: "source", To: to}}
+	steps, err := Run(t.Context(), dir, plan, nil, nil)
+	if !errors.Is(err, syscall.EXDEV) || len(steps) != 0 {
+		t.Fatalf("move returned %v, %v", steps, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "source")); err != nil || string(got) != "source" {
+		t.Fatalf("source after failed move: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) { //nolint:gosec // to is inside a fresh test directory
+		t.Fatalf("destination after failed move: %v", err)
 	}
 }

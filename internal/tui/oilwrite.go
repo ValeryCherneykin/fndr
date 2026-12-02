@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/ValeryCherneykin/fndr/internal/app"
 	"github.com/ValeryCherneykin/fndr/internal/indexer"
 	"github.com/ValeryCherneykin/fndr/internal/mutation"
 )
@@ -151,7 +152,7 @@ func (m *Model) confirmKey(msg tea.KeyPressMsg) tea.Cmd {
 			return m.queueTask()
 		}
 		st.applying = true // renames, trash, creates: done in a moment
-		return applyPlan(m.ctx, st.dir, st.plan, st.quitAfter, m.local.ix.Snapshot(), m.prune, nil, m.journaled())
+		return applyPlan(m.ctx, st.dir, st.plan, st.quitAfter, m.prune, nil, m.journaled())
 	case "n", "esc", "q":
 		st.plan = nil
 	}
@@ -160,9 +161,9 @@ func (m *Model) confirmKey(msg tea.KeyPressMsg) tea.Cmd {
 
 // applyPlan carries out plan in dir, off the UI goroutine, and works out
 // what the index must forget and learn, so search finds the new names at
-// once. snap is the index now, to tell what a create added.
+// once.
 // ctx stops it, and prog counts what its copies did.
-func applyPlan(ctx context.Context, dir string, plan mutation.Plan, quit bool, snap []indexer.Entry, prune *indexer.Prune, prog *mutation.Progress, j journaled) tea.Cmd {
+func applyPlan(ctx context.Context, dir string, plan mutation.Plan, quit bool, prune *indexer.Prune, prog *mutation.Progress, j journaled) tea.Cmd {
 	return func() tea.Msg {
 		msg := oilWrittenMsg{dir: dir, quit: quit, batch: j.id}
 		endWrite, err := j.tutor.beginWrite()
@@ -176,115 +177,12 @@ func applyPlan(ctx context.Context, dir string, plan mutation.Plan, quit bool, s
 			msg.err = err // before anything is done: nothing half applied
 			return msg
 		}
-		made := madeOnTheWay(dir, plan)
-		result, err := mutation.Execute(ctx, dir, plan, trash, prog, j.transactionLog())
+		result, err := app.ExecuteMutation(ctx, dir, plan, trash, prog, j.transactionLog(), prune)
 		msg.steps, msg.err, msg.journalErr = result.Steps, err, result.JournalErr
 		msg.done = plan[:len(result.Steps)]
-		msg.remove, msg.add = indexChanges(dir, msg.done, snap, prune, made)
+		msg.remove, msg.add = result.Remove, result.Add
 		return msg
 	}
-}
-
-// indexChanges returns what the index must drop and add after steps were
-// carried out in dir. A renamed folder is read again below its new name:
-// everything in it moved with it. prune is the crawl's, so a folder renamed
-// is indexed as a crawl would have. made is what madeOnTheWay found missing
-// before the plan ran; whichever of it is there now was made by it.
-func indexChanges(dir string, done mutation.Plan, snap []indexer.Entry, prune *indexer.Prune, made []string) (remove []string, add []indexer.Entry) {
-	for _, d := range made {
-		if info, err := os.Lstat(d); err == nil && info.IsDir() {
-			add = append(add, indexer.NewEntry(d, info.Size(), info.ModTime().UnixNano(), true))
-		}
-	}
-	for _, op := range done {
-		switch op.Kind {
-		case mutation.OpDelete:
-			remove = append(remove, filepath.Join(dir, op.From))
-		case mutation.OpRename:
-			remove = append(remove, filepath.Join(dir, op.From))
-			add = append(add, tree(mutation.Target(dir, op.To), prune)...)
-		case mutation.OpCopy:
-			add = append(add, tree(mutation.Target(dir, op.To), prune)...) // found at once, as anything made
-		case mutation.OpCreate:
-			path := filepath.Join(dir, op.To)
-			first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(op.To)), "/")
-			add = append(add, newEntries(mutation.Created{Path: path, Top: filepath.Join(dir, first)}, snap)...)
-		}
-	}
-	return remove, add
-}
-
-// madeOnTheWay returns the folders the plan's renames go into that are not
-// there yet. Apply makes them (docs/ for ideas.md → docs/ideas.md), and
-// the index must learn them too, or dirs would miss docs until the next
-// crawl, the very thing made out of sight. Asked before Apply: after it,
-// a folder made and a folder found look the same.
-func madeOnTheWay(dir string, plan mutation.Plan) []string {
-	var made []string
-	seen := map[string]bool{}
-	for _, op := range plan {
-		if op.Kind != mutation.OpRename && op.Kind != mutation.OpCopy {
-			continue
-		}
-		// Up to the first folder that is there: in dir, or, for a move away,
-		// anywhere above the target.
-		for d := filepath.Dir(mutation.Target(dir, op.To)); !seen[d]; d = filepath.Dir(d) {
-			seen[d] = true
-			if _, err := os.Lstat(d); err == nil {
-				break // there, and so is every folder above it
-			}
-			made = append(made, d)
-		}
-	}
-	return made
-}
-
-// newEntries reads what Create made, for the index: every level from Top
-// down to Path that the index does not hold yet. "a/b/c.txt" may have made
-// a, a/b and the file, or only the file if a/b was there; adding a twice
-// would show it twice in search. Scanning the snapshot is linear, a few
-// milliseconds for a million entries, and it runs here, off the UI.
-func newEntries(c mutation.Created, snap []indexer.Entry) []indexer.Entry {
-	fresh := map[string]bool{}
-	for p := c.Path; ; p = filepath.Dir(p) {
-		fresh[p] = true
-		if p == c.Top || p == filepath.Dir(p) {
-			break
-		}
-	}
-	for i := range snap {
-		delete(fresh, snap[i].Path)
-	}
-	es := make([]indexer.Entry, 0, len(fresh))
-	for p := range fresh {
-		if info, err := os.Lstat(p); err == nil {
-			es = append(es, indexer.NewEntry(p, info.Size(), info.ModTime().UnixNano(), info.IsDir()))
-		}
-	}
-	return es
-}
-
-// tree returns the entry at path and, for a folder prune lets a crawl
-// into, everything below it: renamed to ".old", a folder is hidden and
-// stays closed, as the next crawl would leave it.
-func tree(path string, prune *indexer.Prune) []indexer.Entry {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil
-	}
-	es := []indexer.Entry{indexer.NewEntry(path, info.Size(), info.ModTime().UnixNano(), info.IsDir())}
-	if !info.IsDir() || prune.Prunes(path, filepath.Base(path)) {
-		return es
-	}
-	out := make(chan []indexer.Entry)
-	go func() {
-		defer close(out)
-		_, _ = indexer.Crawl(context.Background(), path, prune, out) //nolint:errcheck // unreadable parts are just not indexed
-	}()
-	for batch := range out {
-		es = append(es, batch...)
-	}
-	return es
 }
 
 // oilWritten takes in a plan carried out: the index learns the changes,
@@ -299,10 +197,9 @@ func (m *Model) oilWritten(msg *oilWrittenMsg) tea.Cmd {
 		m.setNotice(summary(msg.done), false)
 	}
 
-	st.plan, st.applying, st.wrote = nil, false, st.wrote || len(msg.done) > 0
+	st.plan, st.applying, st.wrote = nil, false, st.wrote || len(msg.done) > 0 || len(msg.add) > 0
 	if len(msg.done) == 0 {
-		// Nothing changed on the disk, so the buffer is still true to it:
-		// it stays as typed, for the user to fix rather than retype.
+		// Keep the pending edits available for correction when no step completed.
 		return nil
 	}
 	if msg.quit && msg.err == nil && msg.journalErr == nil {

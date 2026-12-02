@@ -271,6 +271,12 @@ func TestOilResultsHalfWritten(t *testing.T) {
 	if exists(filepath.Join(root, "src", "util.go")) || !exists(filepath.Join(root, "src", "main.go")) {
 		t.Fatal("the disk is not what the test means: util.go trashed, main.go not moved")
 	}
+	if m.indexed(filepath.Join(root, "src", "util.go")) ||
+		!m.indexed(filepath.Join(root, "src", "main.go")) ||
+		m.indexed(filepath.Join(ro, "main.go")) {
+		t.Fatal("index must reflect the trash and the failed rename")
+	}
+
 	if got := m.oilTexts(); !slices.Equal(got, []string{"src/main.go"}) {
 		t.Errorf("buffer %q, want only main.go, where it still is", got)
 	}

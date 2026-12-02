@@ -128,7 +128,7 @@ func (m *Model) startTask() tea.Cmd {
 	t := m.tasks[0]
 	ctx, cancel := context.WithCancel(m.ctx)
 	t.cancel = cancel
-	run := applyPlan(ctx, t.dir, t.plan, false, m.local.ix.Snapshot(), m.prune, t.progress, m.journaled())
+	run := applyPlan(ctx, t.dir, t.plan, false, m.prune, t.progress, m.journaled())
 	id := t.id
 	done := func() tea.Msg {
 		t.bytes.Store(t.size(ctx))
