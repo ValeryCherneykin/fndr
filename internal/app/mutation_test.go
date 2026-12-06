@@ -15,7 +15,7 @@ type rejectPrepared struct{ err error }
 
 func (rejectPrepared) Begin(mutation.Intent) error                { return nil }
 func (log rejectPrepared) Prepared([]mutation.PreparedFile) error { return log.err }
-func (rejectPrepared) Finish([]mutation.Step) error               { return nil }
+func (rejectPrepared) Finish([]mutation.Step, []int) error        { return nil }
 
 func TestExecuteMutationIndexesPartialPlan(t *testing.T) {
 	dir := t.TempDir()

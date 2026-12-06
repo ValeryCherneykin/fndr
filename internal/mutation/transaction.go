@@ -2,6 +2,7 @@ package mutation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -9,7 +10,7 @@ import (
 type TransactionLog interface {
 	Begin(Intent) error
 	Prepared([]PreparedFile) error
-	Finish([]Step) error
+	Finish(steps []Step, pending []int) error
 }
 
 // Result retains completed steps even if execution or the final journal write fails.
@@ -36,7 +37,43 @@ func Execute(ctx context.Context, dir string, plan Plan, trash *Trash, prog *Pro
 	steps, err := RunIntent(ctx, in, trash, prog, save)
 	result := Result{Steps: steps}
 	if log != nil {
-		result.JournalErr = log.Finish(steps)
+		result.JournalErr = log.Finish(steps, pendingOps(in, err))
 	}
 	return result, err
+}
+
+// pendingOps selects only staging paths explicitly reported as stranded.
+// A failed batch may also contain completed steps and operations never started.
+func pendingOps(in Intent, err error) []int {
+	if err == nil {
+		return nil
+	}
+	paths := map[string]bool{}
+	collectStranded(err, paths)
+	var pending []int
+	for i, op := range in.Ops {
+		if paths[op.Temp] {
+			pending = append(pending, i)
+		}
+	}
+	return pending
+}
+
+func collectStranded(err error, paths map[string]bool) {
+	switch e := err.(type) { //nolint:errorlint // walk every joined error to retain all stranded paths
+	case *CleanupError:
+		paths[e.Path] = true
+	case *RenameRollbackError:
+		for _, entry := range e.Entries {
+			paths[entry.Temp] = true
+		}
+	case interface{ Unwrap() []error }:
+		for _, child := range e.Unwrap() {
+			collectStranded(child, paths)
+		}
+	default:
+		if child := errors.Unwrap(err); child != nil {
+			collectStranded(child, paths)
+		}
+	}
 }

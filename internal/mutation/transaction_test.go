@@ -53,7 +53,7 @@ func TestExecuteCanceledCopyCleanup(t *testing.T) {
 				{Kind: OpCopy, From: "source", To: "first"},
 				{Kind: OpCopy, From: "source", To: "second"},
 			}
-			result, err := Execute(ctx, dir, plan, nil, nil, log)
+			result, err := Execute(ctx, dir, plan, nil, nil, exitedBatchLog{log})
 			if !errors.Is(err, context.Canceled) || result.JournalErr != nil || len(result.Steps) != 1 {
 				t.Fatalf("Execute: %+v, %v; want one completed step and cancellation", result, err)
 			}
@@ -80,6 +80,19 @@ func TestExecuteCanceledCopyCleanup(t *testing.T) {
 			if err != nil || !ok || len(batch.Steps) != 1 || batch.Steps[0].To != first {
 				t.Fatalf("undo batch: %+v, %v, %v; want the first copy", batch, ok, err)
 			}
+			if failed {
+				if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // restore write access for recovery
+					t.Fatal(err)
+				}
+				r, err := RecoverJournal(log.Path)
+				if err != nil || r.Cut != 1 || r.Total != 1 || len(leftovers(t, dir)) != 0 {
+					t.Fatalf("recover pending copy: %+v, %v", r, err)
+				}
+				got, ok, err := LastUndoable(log.Path)
+				if err != nil || !ok || got.ID != batch.ID || len(got.Steps) != 1 || got.Steps[0] != batch.Steps[0] {
+					t.Fatalf("completed copy lost after cleanup: %+v, %v", got, err)
+				}
+			}
 		})
 	}
 }
@@ -91,7 +104,7 @@ type failingFinish struct {
 
 func (*failingFinish) Begin(Intent) error            { return nil }
 func (*failingFinish) Prepared([]PreparedFile) error { return nil }
-func (l *failingFinish) Finish(steps []Step) error {
+func (l *failingFinish) Finish(steps []Step, _ []int) error {
 	l.steps = steps
 	return l.err
 }
@@ -165,5 +178,40 @@ func TestExecuteKeepsRenameWhenFinishFails(t *testing.T) {
 	data, err := os.ReadFile(to)
 	if err != nil || string(data) != "original" {
 		t.Fatalf("destination: %q, %v", data, err)
+	}
+}
+
+// exitedBatchLog lets the next startup recover an Execute call made by the test.
+type exitedBatchLog struct{ BatchLog }
+
+func (j exitedBatchLog) Begin(in Intent) error {
+	in.PID = 0
+	return j.BatchLog.Begin(in)
+}
+
+func TestExecuteRecoversFailedRenameRollback(t *testing.T) {
+	dir := tree(t, "source")
+	from, to := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+	log := exitedBatchLog{BatchLog{Path: filepath.Join(t.TempDir(), "journal"), ID: "rollback"}}
+	before := crashPoint
+	t.Cleanup(func() { crashPoint = before })
+	crashPoint = func() {
+		writeTestFile(t, from)
+		writeTestFile(t, to)
+	}
+	result, err := Execute(t.Context(), dir, Plan{{Kind: OpRename, From: "source", To: "target"}}, nil, nil, log)
+	if _, ok := errors.AsType[*RenameRollbackError](err); !ok || result.JournalErr != nil {
+		t.Fatalf("Execute: %+v, %v", result, err)
+	}
+	crashPoint = before
+	if err := os.Remove(to); err != nil {
+		t.Fatal(err)
+	}
+	r, err := RecoverJournal(log.Path)
+	if err != nil || r.Fixed != 1 || content(t, from) != "x" || content(t, to) != "source" {
+		t.Fatalf("recover failed rollback: %+v, %v", r, err)
+	}
+	if r, err := RecoverJournal(log.Path); err != nil || r.Cut != 0 {
+		t.Fatalf("repeat: %+v, %v", r, err)
 	}
 }

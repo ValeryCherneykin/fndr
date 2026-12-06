@@ -37,6 +37,7 @@ type undoing struct {
 }
 
 type record struct {
+	Pending   []int          `json:"pending,omitempty"` // operation indices still staged when Batch was written
 	Begin     *begun         `json:"begin,omitempty"`
 	Prepared  *preparedWrite `json:"prepared,omitempty"`
 	Batch     *Batch         `json:"batch,omitempty"`
@@ -59,11 +60,11 @@ func (j BatchLog) Begin(in Intent) error {
 }
 
 // Finish records completed steps for undo, including a partially applied batch.
-func (j BatchLog) Finish(steps []Step) error {
+func (j BatchLog) Finish(steps []Step, pending []int) error {
 	if j.Path == "" {
 		return nil
 	}
-	return appendRecord(j.Path, record{Batch: &Batch{ID: j.ID, Time: time.Now(), Steps: steps}})
+	return appendRecord(j.Path, record{Pending: pending, Batch: &Batch{ID: j.ID, Time: time.Now(), Steps: steps}})
 }
 
 // Prepared records file identities for recovery before writes reach their destinations.

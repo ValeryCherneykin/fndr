@@ -30,8 +30,8 @@ func RecoverJournal(path string) (Recovery, error) {
 		steps, fixed, rerr := Recover(b.Intent, trash)
 		msg.Cut++
 		msg.Done, msg.Total, msg.Fixed = msg.Done+len(steps), msg.Total+len(b.Intent.Plan), msg.Fixed+fixed
-		if err := appendRecord(path, record{Batch: &Batch{ID: b.ID, Time: b.Time, Steps: steps}}); err != nil && rerr == nil {
-			rerr = err
+		if rerr == nil {
+			rerr = appendRecord(path, record{Batch: &Batch{ID: b.ID, Time: b.Time, Steps: steps}})
 		}
 		if rerr != nil {
 			failure = errors.Join(failure, rerr)
@@ -43,8 +43,8 @@ func RecoverJournal(path string) (Recovery, error) {
 		}
 		fixed, rerr := RecoverUndo(u.steps, u.PID)
 		msg.Cut, msg.Undos, msg.Fixed = msg.Cut+1, msg.Undos+1, msg.Fixed+fixed
-		if err := appendRecord(path, record{Recovered: u.ID}); err != nil && rerr == nil {
-			rerr = err
+		if rerr == nil {
+			rerr = appendRecord(path, record{Recovered: u.ID})
 		}
 		if rerr != nil {
 			failure = errors.Join(failure, rerr)
@@ -118,6 +118,21 @@ func cutOff(recs [][]byte) []begun {
 				}
 			}
 		case r.Batch != nil:
+			// The completed steps are already undoable. Recover only the
+			// stranded operations, retaining their original identity proofs.
+			if i, ok := open[r.Batch.ID]; ok && len(r.Pending) > 0 {
+				b := begins[i]
+				in := Intent{Dir: b.Intent.Dir, PID: b.Intent.PID}
+				for _, op := range r.Pending {
+					if op >= 0 && op < len(b.Intent.Plan) && op < len(b.Intent.Ops) {
+						in.Plan = append(in.Plan, b.Intent.Plan[op])
+						in.Ops = append(in.Ops, b.Intent.Ops[op])
+					}
+				}
+				b.ID += "/recovery"
+				b.Intent = in
+				begins = append(begins, b)
+			}
 			ended[r.Batch.ID] = true
 			delete(open, r.Batch.ID)
 		}
