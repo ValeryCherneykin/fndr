@@ -153,8 +153,25 @@ func (m *Model) taskDone(msg *taskDoneMsg) tea.Cmd {
 	}
 	t.cancel() // its context's resources: the task is over either way
 	m.updateIndexes(w.remove, w.add)
+	cleanup, cleanupFailed := errors.AsType[*mutation.CleanupError](w.err)
+	canceled := errors.Is(w.err, context.Canceled)
 	switch {
-	case errors.Is(w.err, context.Canceled):
+	case cleanupFailed:
+		m.leaving, m.quitWhenDone = false, false // leave the failure visible
+		path := cleanup.Path
+		if rel, err := filepath.Rel(m.cwd, path); err == nil && len(rel) < len(path) {
+			path = rel
+		}
+		reason := cleanup.Err
+		if pathErr, ok := errors.AsType[*fs.PathError](reason); ok {
+			reason = pathErr.Err
+		}
+		status := fmt.Sprintf("%d of %d done, cleanup failed for %q: %v", len(w.done), len(t.plan), path, reason)
+		if canceled {
+			status = "stopped: " + status
+		}
+		m.setNotice(status, true)
+	case canceled:
 		// Asked for, so not red: the copy cut short left nothing behind.
 		m.setNotice(fmt.Sprintf("stopped: %d of %d done, nothing half copied", len(w.done), len(t.plan)), false)
 	case w.err != nil:

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,26 @@ func copyPlanned(t *testing.T) (m *Model, root string) {
 		t.Fatalf("no plan: %q", m.notice)
 	}
 	return m, root
+}
+
+func TestTaskDoneReportsCanceledCopyCleanupFailure(t *testing.T) {
+	m, root := copyPlanned(t)
+	pressY(m)
+	m.quitWhenDone = true
+	staging := filepath.Join(root, ".fndr-copy-test")
+	m.taskDone(&taskDoneMsg{
+		id: m.tasks[0].id,
+		written: oilWrittenMsg{
+			err: errors.Join(context.Canceled, &mutation.CleanupError{Path: staging, Err: fs.ErrPermission}),
+		},
+	})
+	want := `stopped: 0 of 1 done, cleanup failed for ".fndr-copy-test": permission denied`
+	if m.notice != want || !m.noticeErr {
+		t.Fatalf("cleanup failure notice = %q (error = %v); want %q", m.notice, m.noticeErr, want)
+	}
+	if m.quitWhenDone || m.leaveAnyway {
+		t.Fatal("automatic quit would hide the cleanup failure")
+	}
 }
 
 // pressY presses y without running what it starts: the copy is still to

@@ -2,6 +2,7 @@ package mutation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 )
@@ -84,8 +85,7 @@ func writeGroup(ctx context.Context, in Intent, group []int, prog *Progress, sav
 		}
 		proof, err := stamp(planned.Temp)
 		if err != nil {
-			discard(planned.Temp)
-			stageErr = err
+			stageErr = discardAfter(planned.Temp, err)
 			break
 		}
 		prepared = append(prepared, PreparedFile{Op: i, Proof: proof})
@@ -93,25 +93,27 @@ func writeGroup(ctx context.Context, in Intent, group []int, prog *Progress, sav
 	if len(prepared) == 0 {
 		return steps, stageErr
 	}
-	clean := func(pending []PreparedFile) {
+	clean := func(cause error, pending []PreparedFile) error {
 		for _, entry := range pending {
-			discard(in.Ops[entry.Op].Temp)
+			cause = discardAfter(in.Ops[entry.Op].Temp, cause)
 		}
+		return cause
 	}
 	if err := ctx.Err(); err != nil {
-		clean(prepared)
-		return steps, err
+		if !errors.Is(stageErr, err) {
+			stageErr = errors.Join(stageErr, err)
+		}
+		return steps, clean(stageErr, prepared)
 	}
 	if err := save(prepared); err != nil {
-		clean(prepared)
-		return steps, err
+		return steps, clean(errors.Join(err, stageErr), prepared)
 	}
 	for i, entry := range prepared {
 		op, planned := in.Plan[entry.Op], in.Ops[entry.Op]
 		to := plannedDestination(in.Dir, op)
 		if err := publishStaged(ctx, planned.Temp, to); err != nil {
-			clean(prepared[i:])
-			return steps, fmt.Errorf("%q: %w", to, err)
+			cause := fmt.Errorf("%q: %w", to, err)
+			return steps, clean(errors.Join(cause, stageErr), prepared[i:])
 		}
 		crashPoint()
 		from := ""

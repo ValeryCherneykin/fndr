@@ -126,7 +126,9 @@ func Recover(in Intent, trash *Trash) (steps []Step, fixed int, err error) {
 			}
 			_, tempErr := os.Lstat(o.Temp)
 			if tempErr == nil && (o.Proof.ID == (FileID{}) || is(o.Temp, o.Proof.ID)) {
-				discard(o.Temp)
+				if err := discard(o.Temp); err != nil {
+					failed = append(failed, err.Error())
+				}
 			}
 			got, readErr := stamp(to)
 			if o.Proof.Birth != 0 && errors.Is(tempErr, os.ErrNotExist) && readErr == nil && got == o.Proof {
@@ -201,7 +203,7 @@ func sweepCopies(dir string, pid int) {
 	es, _ := os.ReadDir(dir) //nolint:errcheck // nothing to sweep
 	for _, e := range es {
 		if strings.HasPrefix(e.Name(), copyPrefix(pid)) {
-			discard(filepath.Join(dir, e.Name()))
+			_ = discard(filepath.Join(dir, e.Name())) //nolint:errcheck // best effort for old intents without a recorded staging path
 		}
 	}
 }

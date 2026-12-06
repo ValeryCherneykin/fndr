@@ -23,6 +23,17 @@ var (
 	ErrNotCopied = errors.New("only files, folders and links are copied")
 )
 
+// CleanupError reports a staged path that could not be removed.
+type CleanupError struct {
+	Path string
+	Err  error
+}
+
+func (e *CleanupError) Error() string {
+	return fmt.Sprintf("cannot remove staged path %q: %v", e.Path, e.Err)
+}
+func (e *CleanupError) Unwrap() error { return e.Err }
+
 // Progress is what a running Apply has copied so far: entries (files,
 // folders, links) and bytes. Apply adds to it; another goroutine, the
 // interface's, reads it while it waits. Atomic counters, not a callback:
@@ -70,7 +81,7 @@ func copyEntry(ctx context.Context, src, tmp, dst string, prog *Progress) (FileS
 		err = publishStaged(ctx, tmp, dst)
 	}
 	if err != nil {
-		discard(tmp)
+		err = discardAfter(tmp, err)
 	}
 	return proof, err
 }
@@ -80,8 +91,7 @@ func stageCopy(ctx context.Context, src, tmp, dst string, prog *Progress) error 
 		return err
 	}
 	if err := (copying{ctx, prog}).tree(src, tmp); err != nil {
-		discard(tmp)
-		return err
+		return discardAfter(tmp, err)
 	}
 	return nil
 }
@@ -103,14 +113,24 @@ func publishStaged(ctx context.Context, tmp, dst string) error {
 // them) cannot be emptied: RemoveAll alone would leave it, and the user a
 // hidden .fndr-copy-* told "nothing half copied". So every folder of the
 // copy is made the user's to write again first; they are fndr's own.
-func discard(tmp string) {
+func discard(tmp string) error {
 	_ = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error { //nolint:errcheck // what cannot be walked, RemoveAll still tries
 		if err == nil && d.IsDir() {
 			_ = os.Chmod(p, 0o700) //nolint:errcheck,gosec // ours, going away
 		}
 		return nil
 	})
-	_ = os.RemoveAll(tmp) //nolint:errcheck // the copy's error says more
+	if err := os.RemoveAll(tmp); err != nil {
+		return &CleanupError{Path: tmp, Err: err}
+	}
+	return nil
+}
+
+func discardAfter(tmp string, cause error) error {
+	if err := discard(tmp); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // tree copies src to dst, which is not there, recursively.

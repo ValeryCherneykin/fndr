@@ -1,6 +1,7 @@
 package mutation
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,80 @@ import (
 
 	"github.com/ValeryCherneykin/fndr/internal/journal"
 )
+
+func TestExecuteCanceledCopyCleanup(t *testing.T) {
+	for _, mode := range []struct {
+		name        string
+		failCleanup bool
+	}{
+		{name: "removed"},
+		{name: "permission denied", failCleanup: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			if mode.failCleanup && os.Geteuid() == 0 {
+				t.Skip("root can remove entries from a read-only directory")
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "source"), []byte("copy data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			before := crashPoint
+			t.Cleanup(func() { crashPoint = before })
+			t.Cleanup(func() {
+				if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // restore directory access for test cleanup
+					t.Error(err)
+				}
+			})
+			publishChecks := 0
+			crashPoint = func() {
+				publishChecks++
+				if publishChecks != 3 {
+					return
+				}
+				if mode.failCleanup {
+					if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // allow lookup but deny removal
+						t.Fatal(err)
+					}
+				}
+				cancel()
+			}
+			log := BatchLog{Path: filepath.Join(t.TempDir(), "journal"), ID: "copy"}
+			plan := Plan{
+				{Kind: OpCopy, From: "source", To: "first"},
+				{Kind: OpCopy, From: "source", To: "second"},
+			}
+			result, err := Execute(ctx, dir, plan, nil, nil, log)
+			if !errors.Is(err, context.Canceled) || result.JournalErr != nil || len(result.Steps) != 1 {
+				t.Fatalf("Execute: %+v, %v; want one completed step and cancellation", result, err)
+			}
+			cleanup, failed := errors.AsType[*CleanupError](err)
+			if failed != mode.failCleanup {
+				t.Fatalf("cleanup failure = %v; want %v (Execute: %v)", failed, mode.failCleanup, err)
+			}
+			pending := leftovers(t, dir)
+			if failed {
+				if !errors.Is(err, os.ErrPermission) || len(pending) != 1 || pending[0] != cleanup.Path {
+					t.Fatalf("cleanup error %v and leftovers %q; want permission error naming the staging path", err, pending)
+				}
+			} else if len(pending) != 0 {
+				t.Fatalf("staging paths left: %q", pending)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "second")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("second destination: %v; want absent", err)
+			}
+			first := filepath.Join(dir, "first")
+			if data, err := os.ReadFile(first); err != nil || string(data) != "copy data" {
+				t.Fatalf("first destination: %q, %v", data, err)
+			}
+			batch, ok, err := LastUndoable(log.Path)
+			if err != nil || !ok || len(batch.Steps) != 1 || batch.Steps[0].To != first {
+				t.Fatalf("undo batch: %+v, %v, %v; want the first copy", batch, ok, err)
+			}
+		})
+	}
+}
 
 type failingFinish struct {
 	steps []Step
