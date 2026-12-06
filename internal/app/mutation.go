@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -25,8 +26,23 @@ func ExecuteMutation(ctx context.Context, dir string, plan mutation.Plan, trash 
 	}
 	made := madeOnTheWay(dir, plan)
 	result, err := mutation.Execute(ctx, dir, plan, trash, prog, log)
+	return reconcileMutation(result, err, made, prune), err
+}
+
+func reconcileMutation(result mutation.Result, err error, made []string, prune *indexer.Prune) MutationResult {
 	out := MutationResult{Result: result}
 	seen := make(map[string]bool, len(result.Steps)+len(made))
+	addEntries := func(path string, descendants bool) {
+		if seen[path] {
+			return
+		}
+		for _, e := range entriesAt(path, prune, descendants) {
+			if !seen[e.Path] {
+				out.Add = append(out.Add, e)
+				seen[e.Path] = true
+			}
+		}
+	}
 	for _, step := range result.Steps {
 		switch step.Kind {
 		case mutation.OpDelete:
@@ -35,11 +51,14 @@ func ExecuteMutation(ctx context.Context, dir string, plan mutation.Plan, trash 
 		case mutation.OpRename:
 			out.Remove = append(out.Remove, step.From)
 		}
-		for _, e := range entriesAt(step.To, prune, step.Kind != mutation.OpCreate) {
-			if !seen[e.Path] {
-				out.Add = append(out.Add, e)
-				seen[e.Path] = true
-			}
+		addEntries(step.To, step.Kind != mutation.OpCreate)
+	}
+	// Another process may have occupied the original path during rollback.
+	// Re-read it so any replacement is indexed with its own metadata.
+	if rollback, ok := errors.AsType[*mutation.RenameRollbackError](err); ok {
+		for _, entry := range rollback.Entries {
+			out.Remove = append(out.Remove, entry.From)
+			addEntries(entry.From, true)
 		}
 	}
 	for _, d := range made {
@@ -50,7 +69,7 @@ func ExecuteMutation(ctx context.Context, dir string, plan mutation.Plan, trash 
 			out.Add = append(out.Add, indexer.NewEntry(d, info.Size(), info.ModTime().UnixNano(), true))
 		}
 	}
-	return out, err
+	return out
 }
 
 // madeOnTheWay returns the folders the plan's writes and renames go into that are not

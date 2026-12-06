@@ -1,6 +1,7 @@
 package mutation
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -72,6 +73,7 @@ func stamp(path string) (FileStamp, error) {
 func Prepare(dir string, p Plan) Intent {
 	in := Intent{Dir: dir, PID: os.Getpid(), Plan: p, Ops: make([]Planned, len(p))}
 	renames := 0
+	var renameBatch string
 	for i, op := range p {
 		o := &in.Ops[i]
 		switch op.Kind {
@@ -79,7 +81,10 @@ func Prepare(dir string, p Plan) Intent {
 			o.ID, _ = idOf(filepath.Join(dir, op.From)) //nolint:errcheck // gone: check refuses the plan
 		case OpRename:
 			o.ID, _ = idOf(filepath.Join(dir, op.From)) //nolint:errcheck // as above
-			o.Temp = filepath.Join(dir, ".fndr-rename-"+strconv.Itoa(in.PID)+"-"+strconv.Itoa(renames))
+			if renameBatch == "" {
+				renameBatch = rand.Text()
+			}
+			o.Temp = filepath.Join(dir, ".fndr-rename-"+renameBatch+"-"+strconv.Itoa(renames))
 			renames++
 			o.Made = madeIn(dir, Target(dir, op.To))
 		case OpCopy, OpCreate:

@@ -289,7 +289,9 @@ func TestUndoNamesWhatItLeaves(t *testing.T) {
 	dir := tree(t, ".fndr-rename-1-0", ".fndr-rename-1-1", "b")
 	temps := []string{filepath.Join(dir, ".fndr-rename-1-0"), filepath.Join(dir, ".fndr-rename-1-1")}
 	err := undo(dir, []Op{{From: "a"}, {From: "b"}}, temps) // b is taken
-	if err == nil || !strings.Contains(err.Error(), `"b" is left as ".fndr-rename-1-1"`) {
+	rollback, ok := errors.AsType[*RenameRollbackError](err)
+	want := []InterruptedRename{{From: filepath.Join(dir, "b"), Temp: temps[1]}}
+	if !ok || !slices.Equal(rollback.Entries, want) || !strings.Contains(err.Error(), temps[1]) {
 		t.Errorf("err %v; want it to name where b is", err)
 	}
 	if got := ls(t, dir); !slices.Equal(got, []string{".fndr-rename-1-1", "a", "b"}) {
@@ -456,5 +458,34 @@ func TestMoveAcrossFilesystemsPreservesSource(t *testing.T) {
 	}
 	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) { //nolint:gosec // to is inside a fresh test directory
 		t.Fatalf("destination after failed move: %v", err)
+	}
+}
+
+func TestRenameRollbackFailurePreservesBothFiles(t *testing.T) {
+	dir := tree(t, "source")
+	plan := Plan{{Kind: OpRename, From: "source", To: "target"}}
+	intent := Prepare(dir, plan)
+	from, to := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+	before := crashPoint
+	t.Cleanup(func() { crashPoint = before })
+	crashPoint = func() {
+		// Occupy both names after the first phase, before publication.
+		writeTestFile(t, from)
+		writeTestFile(t, to)
+	}
+	steps, err := RunIntent(t.Context(), intent, nil, nil, nil)
+	rollback, ok := errors.AsType[*RenameRollbackError](err)
+	temp := intent.Ops[0].Temp
+	if len(steps) != 0 || !ok || !slices.Equal(rollback.Entries, []InterruptedRename{{From: from, Temp: temp}}) {
+		t.Fatalf("steps %v, error %v", steps, err)
+	}
+	for path, want := range map[string]string{from: "x", to: "x", temp: "source"} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Fatalf("%s: got %q, %v; want %q", path, data, err, want)
+		}
+	}
+	if next := Prepare(dir, plan).Ops[0].Temp; next == temp {
+		t.Fatal("the next rename reused a stranded temporary path")
 	}
 }

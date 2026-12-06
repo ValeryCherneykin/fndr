@@ -197,8 +197,9 @@ func (m *Model) oilWritten(msg *oilWrittenMsg) tea.Cmd {
 		m.setNotice(summary(msg.done), false)
 	}
 
-	st.plan, st.applying, st.wrote = nil, false, st.wrote || len(msg.done) > 0 || len(msg.add) > 0
-	if len(msg.done) == 0 {
+	_, rollbackFailed := errors.AsType[*mutation.RenameRollbackError](msg.err)
+	st.plan, st.applying, st.wrote = nil, false, st.wrote || len(msg.done) > 0 || len(msg.add) > 0 || rollbackFailed
+	if len(msg.done) == 0 && !rollbackFailed {
 		// Keep the pending edits available for correction when no step completed.
 		return nil
 	}

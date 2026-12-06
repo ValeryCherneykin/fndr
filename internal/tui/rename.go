@@ -157,8 +157,15 @@ func renameEntry(dir string, op mutation.Op, prune *indexer.Prune, j journaled) 
 func (m *Model) renamed(msg *renamedMsg) tea.Cmd {
 	m.updateIndexes(msg.remove, msg.add)
 	if msg.err != nil {
-		m.rename.applying = false // stay: the path is there to fix
 		m.setNotice(msg.err.Error(), true)
+		if _, ok := errors.AsType[*mutation.RenameRollbackError](msg.err); ok {
+			m.rename = nil
+			if m.browsing() {
+				return m.load(m.cwd)
+			}
+			return m.search()
+		}
+		m.rename.applying = false
 		return nil
 	}
 	m.rename = nil

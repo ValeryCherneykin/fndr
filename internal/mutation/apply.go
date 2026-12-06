@@ -230,21 +230,37 @@ func renameAll(dir string, ops []Op, temps []string) (done int, err error) {
 	return len(ops), nil
 }
 
-// undo moves items from their temporary names back to their old ones. An
-// item it cannot move back stays where it is, and the error names it: the
-// temporary name is hidden, and a file the user cannot see is a file lost.
+// InterruptedRename records a rename whose temporary entry could not be restored.
+type InterruptedRename struct {
+	From string
+	Temp string
+}
+
+// RenameRollbackError reports entries left under temporary names after a failed rename.
+type RenameRollbackError struct {
+	Entries []InterruptedRename
+}
+
+func (e *RenameRollbackError) Error() string {
+	paths := make([]string, 0, len(e.Entries))
+	for _, entry := range e.Entries {
+		paths = append(paths, fmt.Sprintf("%q is left as %q", entry.From, entry.Temp))
+	}
+	return strings.Join(paths, ", ")
+}
+
 func undo(dir string, ops []Op, temps []string) error {
-	var left []string
+	var entries []InterruptedRename
 	for i, op := range ops {
-		if noReplace(temps[i], filepath.Join(dir, op.From)) != nil {
-			left = append(left, fmt.Sprintf("%q is left as %q", op.From, filepath.Base(temps[i])))
+		from := filepath.Join(dir, op.From)
+		if noReplace(temps[i], from) != nil {
+			entries = append(entries, InterruptedRename{From: from, Temp: temps[i]})
 		}
 	}
-	if len(left) == 0 {
+	if len(entries) == 0 {
 		return nil
 	}
-	// One line, unlike errors.Join: it is read in a status bar.
-	return errors.New(strings.Join(left, ", "))
+	return &RenameRollbackError{Entries: entries}
 }
 
 // withUndo adds to err what undo could not put back, if anything.
