@@ -92,6 +92,47 @@ func TestTornAnywhere(t *testing.T) {
 	}
 }
 
+func TestAppendSyncsDirectoryUntilFirstCompleteRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open the unreadable journal directory")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "journal")
+	appendAll(t, path, some[:1])
+	complete, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cut := range []int{0, len(header) - 1, len(header), len(complete) - 1, len(complete)} {
+		t.Run(fmt.Sprint(cut), func(t *testing.T) {
+			if err := os.WriteFile(path, complete[:cut], 0o600); err != nil { //nolint:gosec // the test's own temp file
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // restore owner access to the test directory
+					t.Error(err)
+				}
+			})
+			if err := os.Chmod(dir, 0o300); err != nil { //nolint:gosec // allow lookup but deny reading the test directory
+				t.Fatal(err)
+			}
+			err := Append(path, some[1])
+			if cut == len(complete) {
+				if err != nil {
+					t.Fatalf("append to initialized journal: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("append without directory access: %v, want permission error", err)
+			}
+			if got := mustRead(t, path); len(got) != 0 {
+				t.Fatalf("first record was written despite sync failure: %q", got)
+			}
+		})
+	}
+}
+
 // TestDamage: a byte changed in a record ends the journal there: the
 // records before it are read, it and what follows are not, as nothing
 // past a bad frame can be trusted to be framed. The next append cuts them

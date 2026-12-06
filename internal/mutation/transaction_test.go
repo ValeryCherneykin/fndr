@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ValeryCherneykin/fndr/internal/journal"
 )
 
 type failingFinish struct {
@@ -17,6 +19,51 @@ func (*failingFinish) Prepared([]PreparedFile) error { return nil }
 func (l *failingFinish) Finish(steps []Step) error {
 	l.steps = steps
 	return l.err
+}
+
+func TestExecuteRetriesFirstJournalDirectorySync(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open the unreadable journal directory")
+	}
+	dir := t.TempDir()
+	state := t.TempDir()
+	// Allow journal creation by name but deny opening the directory for sync.
+	if err := os.Chmod(state, 0o300); err != nil { //nolint:gosec // allow lookup and creation in the test directory
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // restore owner access for cleanup
+			t.Error(err)
+		}
+	})
+	path := filepath.Join(state, "nested", "fndr", "journal")
+	plan := Plan{{Kind: OpCreate, To: "new.txt"}}
+	for _, id := range []string{"first", "retry"} {
+		log := BatchLog{Path: path, ID: id}
+		result, err := Execute(t.Context(), dir, plan, nil, nil, log)
+		if !errors.Is(err, os.ErrPermission) || len(result.Steps) != 0 || result.JournalErr != nil {
+			t.Fatalf("%s: Execute got %+v, %v; want permission error before applying", id, result, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("%s: operation directory has %v, %v; want empty", id, entries, err)
+		}
+		records, err := journal.Read(path)
+		if err != nil || len(records) != 0 {
+			t.Fatalf("%s: journal has %d records, %v; want empty", id, len(records), err)
+		}
+	}
+	if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // restore owner access for the successful retry
+		t.Fatal(err)
+	}
+	log := BatchLog{Path: path, ID: "success"}
+	result, err := Execute(t.Context(), dir, plan, nil, nil, log)
+	if err != nil || result.JournalErr != nil || len(result.Steps) != 1 {
+		t.Fatalf("after restoring access: Execute got %+v, %v; want one applied step", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExecuteKeepsRenameWhenFinishFails(t *testing.T) {

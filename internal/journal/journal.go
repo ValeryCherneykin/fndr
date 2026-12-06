@@ -77,9 +77,16 @@ func Append(path string, rec []byte) error {
 	if err != nil {
 		return err
 	}
-	_, end, err := parse(data)
+	records, end, err := parse(data)
 	if err != nil {
 		return err
+	}
+	// A complete first record is the evidence that initialization finished.
+	// Sync before writing it so another writer can retry under the same lock.
+	if len(records) == 0 {
+		if err := syncJournalPath(path); err != nil {
+			return err
+		}
 	}
 	if end < len(data) {
 		if err := f.Truncate(int64(end)); err != nil {
@@ -89,11 +96,7 @@ func Append(path string, rec []byte) error {
 
 	var buf bytes.Buffer
 	if end == 0 {
-		// No header yet, or one torn by a crash on the first append: it
-		// goes with this record. The folder is synced too, or a crash
-		// could lose the new file's name itself.
 		buf.WriteString(header)
-		defer syncDir(filepath.Dir(path)) //nolint:errcheck // the record is safe; at worst its name is not yet
 	}
 	var head [frame]byte
 	binary.BigEndian.PutUint32(head[:4], uint32(len(rec))) //nolint:gosec // at most MaxRecord
@@ -163,12 +166,42 @@ func parse(data []byte) (recs [][]byte, end int, err error) {
 	}
 }
 
-// syncDir makes the names in dir durable: a new file's included.
+func syncJournalPath(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	// A failed attempt can leave directories in place, so their existence
+	// can't tell us where to stop syncing newly linked ancestors.
+	for dir := filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
+		if err := syncDir(dir); err != nil {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
+}
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir) //nolint:gosec // the journal's own folder
 	if err != nil {
 		return err
 	}
 	defer d.Close() //nolint:errcheck // read only
-	return d.Sync()
+	// Flush directory metadata before the journal's final file Sync.
+	for {
+		err := syscall.Fsync(int(d.Fd())) //nolint:gosec // a file descriptor fits in an int
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return &os.PathError{Op: "fsync", Path: dir, Err: err}
+		}
+		return nil
+	}
 }
