@@ -112,6 +112,51 @@ func TestHiddenPaneReadsNothing(t *testing.T) {
 	}
 }
 
+func TestEditorReturnRefreshesSelectedPreview(t *testing.T) {
+	m, root := browseModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	m.selectName(t, "README.md")
+	path := filepath.Join(root, "README.md")
+	write(t, path, "before\n")
+	_, start := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+	msgs := runCmd(start)
+	if len(msgs) != 1 {
+		t.Fatalf("preview start produced %d messages, want one timer", len(msgs))
+	}
+	_, read := m.Update(msgs[0])
+	builds := runCmd(read)
+	if len(builds) != 1 {
+		t.Fatalf("preview timer produced %d messages, want one preview", len(builds))
+	}
+	old := builds[0]
+	send(m, old)
+	if got := paneShows(t, m)[0]; got != "before" {
+		t.Fatalf("initial preview = %q", got)
+	}
+
+	write(t, path, "after\n")
+	send(m, openedMsg{name: "README.md"})
+	if got := paneShows(t, m)[0]; got != "after" {
+		t.Errorf("preview after editor return = %q, want after", got)
+	}
+	if _, cmd := m.Update(msgs[0]); cmd != nil {
+		t.Error("an old timer still scheduled a read after invalidation")
+	}
+	send(m, old)
+	if got := paneShows(t, m)[0]; got != "after" || m.selectedPath() != path {
+		t.Errorf("late preview changed the pane to %q, selection %q", got, m.selectedPath())
+	}
+}
+
+func TestEditorReturnKeepsHiddenPreviewIdle(t *testing.T) {
+	m, _ := browseModel(t, "")
+	m.selectName(t, "README.md")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	if _, cmd := m.Update(openedMsg{name: "README.md"}); cmd != nil || m.paneWant != "" {
+		t.Fatal("editor return scheduled a hidden preview")
+	}
+}
+
 // paneShows returns the pane's side of the screen, one string per list line.
 func paneShows(t *testing.T, m *Model) []string {
 	t.Helper()

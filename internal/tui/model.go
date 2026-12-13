@@ -182,6 +182,7 @@ type Model struct {
 	// (pane.go). A new selection starts at its top.
 	paneScroll int
 	paneCache  map[string]paneEntry
+	paneEpoch  uint64 // invalidates reads and image builds started before the cache was cleared
 
 	// Pictures in the pane (image.go). graphics: the terminal can show
 	// them; tmux: escape sequences must be wrapped to pass through it.
@@ -453,9 +454,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 
 	case openedMsg:
 		m.opened(msg)
-		// The file may have just been edited: forget previews read before.
-		m.paneCache = nil
-		return nil
+		return m.invalidatePreview()
 
 	case paneTickMsg:
 		cmd := m.paneTick(msg)

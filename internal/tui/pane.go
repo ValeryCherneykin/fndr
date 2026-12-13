@@ -42,11 +42,15 @@ const (
 
 type (
 	// paneTickMsg says the selection may have settled on path.
-	paneTickMsg struct{ path string }
+	paneTickMsg struct {
+		path  string
+		epoch uint64
+	}
 
 	// paneMsg carries a built preview.
 	paneMsg struct {
-		path string
+		path  string
+		epoch uint64
 		paneEntry
 	}
 
@@ -86,10 +90,26 @@ func (m *Model) wantPreview() tea.Cmd {
 	if path != m.paneWant {
 		m.paneWant, m.paneScroll = path, 0 // a new file is seen from its top
 		if _, ok := m.paneCache[path]; !ok && path != "" {
-			return tea.Tick(previewDelay, func(time.Time) tea.Msg { return paneTickMsg{path: path} })
+			return m.previewTick(path)
 		}
 	}
 	return m.wantImage(path)
+}
+
+func (m *Model) previewTick(path string) tea.Cmd {
+	msg := paneTickMsg{path: path, epoch: m.paneEpoch}
+	return tea.Tick(previewDelay, func(time.Time) tea.Msg { return msg })
+}
+
+// invalidatePreview forgets reads from before the file may have changed.
+// A visible pane reloads its selection even if the cursor never moved.
+func (m *Model) invalidatePreview() tea.Cmd {
+	m.paneEpoch++
+	m.paneCache = nil
+	if m.paneShown() && m.paneWant != "" {
+		return m.previewTick(m.paneWant)
+	}
+	return nil
 }
 
 // wantImage asks for the picture of a cached image preview at path, fit to
@@ -112,7 +132,7 @@ func (m *Model) wantImage(path string) tea.Cmd {
 	id := m.nextImageID(path)
 	e.img, e.imgFor = nil, b
 	m.paneCache[path] = e
-	return loadImage(path, id, b, m.graphics, m.tmux)
+	return loadImage(path, id, b, m.graphics, m.tmux, m.paneEpoch)
 }
 
 // imageBox is the room for a picture: the pane less its border and a cell
@@ -128,7 +148,7 @@ func (m *Model) imageBox() box {
 // paneTick builds the preview the timer was started for, unless the
 // selection has moved on since.
 func (m *Model) paneTick(msg paneTickMsg) tea.Cmd {
-	if msg.path != m.paneWant {
+	if msg.epoch != m.paneEpoch || msg.path != m.paneWant {
 		return nil
 	}
 	path := msg.path
@@ -138,7 +158,7 @@ func (m *Model) paneTick(msg paneTickMsg) tea.Cmd {
 		if err == nil && p.Kind == preview.Text {
 			e.code = highlight.Lines(path, p.Lines)
 		}
-		return paneMsg{path: path, paneEntry: e}
+		return paneMsg{path: path, epoch: msg.epoch, paneEntry: e}
 	}
 }
 
@@ -147,6 +167,9 @@ func (m *Model) paneTick(msg paneTickMsg) tea.Cmd {
 // picture, in a terminal that can show one, is then asked for by
 // wantImage, which Update runs right after.
 func (m *Model) paneLoaded(msg *paneMsg) {
+	if msg.epoch != m.paneEpoch {
+		return
+	}
 	if m.paneCache == nil || len(m.paneCache) >= paneCacheMax {
 		m.paneCache = make(map[string]paneEntry)
 	}
@@ -159,7 +182,7 @@ func (m *Model) paneLoaded(msg *paneMsg) {
 // under it), or the pane has changed size and a new one is on its way.
 func (m *Model) imageLoaded(msg *paneImageMsg) tea.Cmd {
 	e, ok := m.paneCache[msg.path]
-	if !ok || msg.img == nil || e.imgFor != msg.box || m.imageOwner[msg.img.id] != msg.path {
+	if msg.epoch != m.paneEpoch || !ok || msg.img == nil || e.imgFor != msg.box || m.imageOwner[msg.img.id] != msg.path {
 		return nil
 	}
 	e.img = msg.img

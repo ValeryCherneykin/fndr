@@ -48,9 +48,10 @@ type box struct{ cols, rows, cellWidth, cellHeight int }
 // could not be decoded (the card is shown instead). box is the room it was
 // prepared for: if the pane has changed size since, it is dropped.
 type paneImageMsg struct {
-	path string
-	box  box
-	img  *paneImage
+	path  string
+	box   box
+	img   *paneImage
+	epoch uint64
 }
 
 type graphicsProtocol uint8
@@ -119,7 +120,7 @@ func (m *Model) nextImageID(path string) int {
 
 // loadImage prepares the picture at path for the pane, off the UI
 // goroutine. It is fit into b keeping its shape.
-func loadImage(path string, id int, b box, protocol graphicsProtocol, tmux bool) tea.Cmd {
+func loadImage(path string, id int, b box, protocol graphicsProtocol, tmux bool, epoch uint64) tea.Cmd {
 	return func() tea.Msg {
 		var img *paneImage
 		var err error
@@ -129,9 +130,9 @@ func loadImage(path string, id int, b box, protocol graphicsProtocol, tmux bool)
 			img, err = buildInlineImage(path, id, b, protocol)
 		}
 		if err != nil {
-			return paneImageMsg{path: path, box: b}
+			return paneImageMsg{path: path, box: b, epoch: epoch}
 		}
-		return paneImageMsg{path: path, box: b, img: img}
+		return paneImageMsg{path: path, box: b, img: img, epoch: epoch}
 	}
 }
 
