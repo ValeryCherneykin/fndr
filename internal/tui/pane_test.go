@@ -11,8 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"github.com/ValeryCherneykin/fndr/internal/indexer"
 )
 
 func write(t *testing.T, path, content string) {
@@ -20,15 +18,6 @@ func write(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func mustList(t *testing.T, dir string) []indexer.Entry {
-	t.Helper()
-	es, err := indexer.List(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return es
 }
 
 func TestCtrlVTogglesPreview(t *testing.T) {
@@ -188,7 +177,7 @@ func TestPaneFillsScreenExactly(t *testing.T) {
 func TestPaneCard(t *testing.T) {
 	m, root := browseModel(t, "")
 	write(t, filepath.Join(root, "doc.pdf"), "%PDF-1.7\n\x00\x01")
-	send(m, listMsg{dir: root, entries: mustList(t, root)})
+	send(m, m.load(root)())
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 	m.selectName(t, "doc.pdf")
 	key(m, 'v', tea.ModCtrl)

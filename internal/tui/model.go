@@ -111,7 +111,8 @@ type Model struct {
 	// With an empty query the list shows cwd's contents (browse); otherwise
 	// search results. listing is nil until the directory has been read.
 	listing []search.Result
-	habits  int // the first habits rows of listing are places the user goes, not contents
+	listSeq uint64 // latest listing request, including reloads of the same directory
+	habits  int    // the first habits rows of listing are places the user goes, not contents
 	listErr error
 	reveal  string // path to select when the listing arrives: the folder just left
 

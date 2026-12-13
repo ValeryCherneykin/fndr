@@ -23,6 +23,7 @@ import (
 
 // listMsg carries a folder read from disk.
 type listMsg struct {
+	seq     uint64
 	dir     string
 	entries []indexer.Entry
 	habits  []indexer.Entry // places below dir the user goes to, that still exist
@@ -33,17 +34,6 @@ type listMsg struct {
 // enough for the few places that matter, few enough not to push the folder
 // itself off the screen.
 const habitsShown = 5
-
-// loadListing reads dir in the background, along with the habits below it
-// that still exist. habits come from the history, in memory; checking that
-// they exist takes the disk, so it happens here and not in Update. A place
-// that was deleted or moved simply is not offered.
-func loadListing(dir string, habits []string) tea.Cmd {
-	return func() tea.Msg {
-		es, err := indexer.List(dir)
-		return listMsg{dir: dir, entries: es, err: err, habits: existing(habits)}
-	}
-}
 
 // existing returns the entries of paths that are still on the disk, in
 // order: a place deleted or moved since is simply not offered. It takes
@@ -58,19 +48,23 @@ func existing(paths []string) []indexer.Entry {
 	return es
 }
 
-// load reads dir with the habits below it.
+// load reads dir and checks its habits on disk in the background.
 func (m *Model) load(dir string) tea.Cmd {
+	m.listSeq++
+	seq := m.listSeq
 	var habits []string
 	if m.hist != nil {
 		habits = m.hist.Top(dir, habitsShown, time.Now())
 	}
-	return loadListing(dir, habits)
+	return func() tea.Msg {
+		es, err := indexer.List(dir)
+		return listMsg{seq: seq, dir: dir, entries: es, err: err, habits: existing(habits)}
+	}
 }
 
-// listed stores a directory listing, unless the user has moved on since it
-// was requested.
+// listed accepts only the latest request for the current directory.
 func (m *Model) listed(msg *listMsg) {
-	if msg.dir != m.cwd {
+	if msg.dir != m.cwd || msg.seq != m.listSeq {
 		return
 	}
 	m.listErr = msg.err

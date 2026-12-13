@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,36 @@ func TestBrowseShowsFolder(t *testing.T) {
 	want := []string{"docs", "src", "README.md", ".git"}
 	if got := m.names(); !slices.Equal(got, want) {
 		t.Errorf("listing = %q, want %q", got, want)
+	}
+}
+
+func TestListingIgnoresSupersededReplies(t *testing.T) {
+	for _, kind := range []string{"same directory", "late error", "revisit"} {
+		t.Run(kind, func(t *testing.T) {
+			m, root := browseModel(t, "")
+			older, ok := m.load(root)().(listMsg)
+			if !ok {
+				t.Fatal("load did not return a listing")
+			}
+			if kind == "late error" {
+				older.entries, older.err = nil, errors.New("old read failed")
+			}
+			writeFile(t, filepath.Join(root, "added.txt"))
+			if kind == "revisit" {
+				m.selectName(t, "src")
+				key(m, tea.KeyEnter, 0)
+				typeText(m, "-")
+			} else {
+				send(m, m.load(root)())
+			}
+			if !slices.Contains(m.names(), "added.txt") {
+				t.Fatalf("current listing is missing added.txt: %q", m.names())
+			}
+			send(m, older)
+			if m.listErr != nil || !slices.Contains(m.names(), "added.txt") {
+				t.Fatalf("stale reply changed the listing: %q, error %v", m.names(), m.listErr)
+			}
+		})
 	}
 }
 
