@@ -140,6 +140,8 @@ type Model struct {
 
 	// oil is the folder being edited in OIL mode (oil.go), nil outside it.
 	oil *oilState
+	// oilRead identifies the only OIL load still allowed to replace a buffer.
+	oilRead *oilReadRequest
 
 	// yank is what was last yanked in OIL, by path, for p in the next
 	// buffer: yy in one folder and p in another copies across (oilyank.go).
@@ -395,6 +397,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			m.oilPaste(msg.Content)
 			return nil
 		}
+		m.oilRead = nil
 		// A pasted path or name becomes the query. Whitespace runs, newlines
 		// included, become one space; other control characters, such as
 		// the ESC of an escape sequence, are dropped: the line is printed.

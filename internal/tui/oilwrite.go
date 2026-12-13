@@ -143,9 +143,6 @@ func itemCount(n int) string {
 // edits intact.
 func (m *Model) confirmKey(msg tea.KeyPressMsg) tea.Cmd {
 	st := m.oil
-	if st.applying {
-		return nil // already on its way: a second y must not apply it twice
-	}
 	switch msg.String() {
 	case "y":
 		if hasCopies(st.plan) {
@@ -198,21 +195,22 @@ func (m *Model) oilWritten(msg *oilWrittenMsg) tea.Cmd {
 	}
 
 	_, rollbackFailed := errors.AsType[*mutation.RenameRollbackError](msg.err)
-	st.plan, st.applying, st.wrote = nil, false, st.wrote || len(msg.done) > 0 || len(msg.add) > 0 || rollbackFailed
+	st.plan, st.wrote = nil, st.wrote || len(msg.done) > 0 || len(msg.add) > 0 || rollbackFailed
 	if len(msg.done) == 0 && !rollbackFailed {
 		// Keep the pending edits available for correction when no step completed.
+		st.applying = false
 		return nil
 	}
 	if msg.quit && msg.err == nil && msg.journalErr == nil {
 		return m.quit() // :wq, written: quit fndr, as :wq quits Vim
 	}
 	if st.search != nil {
-		return st.oilReread() // what was written, not the search again
+		return m.readOil(st.oilReread()) // what was written, not the search again
 	}
 	// What was just made is always shown: a new ".env" turns hidden names
 	// on, or it would vanish the moment it exists.
 	hidden := st.hidden || strings.HasPrefix(reveal, ".")
-	return loadOil(msg.dir, hidden, reveal)
+	return m.loadOil(msg.dir, hidden, reveal)
 }
 
 // leaveOil ends OIL. If anything was written the folder is read again
@@ -221,6 +219,7 @@ func (m *Model) leaveOil(reveal string) tea.Cmd {
 	wrote, search := m.oil.wrote, m.oil.search != nil
 	m.yank = m.oil.carry()
 	m.oil = nil
+	m.oilRead = nil
 	if !wrote {
 		return nil
 	}

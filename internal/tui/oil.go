@@ -63,9 +63,9 @@ type oilState struct {
 	counted uint64
 
 	// plan, once :w made one, is shown for y (oilwrite.go); nil while
-	// editing. quitAfter: it came from :wq. applying: y was pressed and
-	// the disk is being changed. wrote: something was written, so the
-	// list must be read again on leaving.
+	// editing. quitAfter: it came from :wq. applying: a confirmed write
+	// is under way or its updated buffer is being read. wrote: the list
+	// must be read again on leaving.
 	plan      mutation.Plan
 	quitAfter bool
 
@@ -79,6 +79,7 @@ type oilState struct {
 // oilMsg carries a folder read for OIL, and the name to put the cursor
 // on: what was just created or renamed.
 type oilMsg struct {
+	request *oilReadRequest
 	dir     string
 	entries []indexer.Entry
 	err     error
@@ -89,12 +90,32 @@ type oilMsg struct {
 	row    int        // for results read again: where the cursor was
 }
 
-// loadOil reads dir for OIL, off the UI goroutine.
-func loadOil(dir string, hidden bool, reveal string) tea.Cmd {
+type oilReadRequest struct {
+	origin *oilState
+	tick   uint64
+}
+
+// readOil takes ownership of a load on the UI goroutine. The command
+// carries the request back without reading the model or the live buffer.
+func (m *Model) readOil(read func() oilMsg) tea.Cmd {
+	req := &oilReadRequest{origin: m.oil}
+	if m.oil != nil {
+		req.tick = m.oil.buf.Tick()
+	}
+	m.oilRead = req
 	return func() tea.Msg {
+		msg := read()
+		msg.request = req
+		return msg
+	}
+}
+
+// loadOil reads dir for OIL, off the UI goroutine.
+func (m *Model) loadOil(dir string, hidden bool, reveal string) tea.Cmd {
+	return m.readOil(func() oilMsg {
 		es, err := indexer.List(dir)
 		return oilMsg{dir: dir, entries: es, err: err, hidden: hidden, reveal: reveal}
-	}
+	})
 }
 
 // oilLoaded fills a buffer with the folder just read and enters OIL, or
@@ -106,6 +127,19 @@ func loadOil(dir string, hidden bool, reveal string) tea.Cmd {
 // here, once the folder is read: a folder that cannot be read leaves both
 // where they were, never one in each place.
 func (m *Model) oilLoaded(msg *oilMsg) tea.Cmd {
+	req := msg.request
+	if req == nil || req != m.oilRead || req.origin != m.oil {
+		return nil
+	}
+	m.oilRead = nil
+	if st := m.oil; st != nil {
+		// Typing and paste may continue while an ordinary load runs. A
+		// changed buffer or a command in progress still belongs to the user.
+		if st.buf.Tick() != req.tick || st.buf.Mode() != oil.Normal || st.plan != nil {
+			return nil
+		}
+		st.applying = false
+	}
 	if msg.err != nil {
 		what := "cannot edit this folder: "
 		if msg.search != nil {
@@ -158,6 +192,9 @@ func (m *Model) oilLoaded(msg *oilMsg) tea.Cmd {
 // asks for is done here.
 func (m *Model) oilKey(msg tea.KeyPressMsg) tea.Cmd {
 	st := m.oil
+	if st.applying {
+		return nil
+	}
 	if st.plan != nil {
 		cmd := m.confirmKey(msg)
 		return cmd
@@ -212,7 +249,7 @@ func (m *Model) oilKey(msg tea.KeyPressMsg) tea.Cmd {
 // text reaches the screen. While a plan waits for y, nothing is pasted.
 func (m *Model) oilPaste(text string) {
 	st := m.oil
-	if st.plan != nil {
+	if st.plan != nil || st.applying {
 		return
 	}
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", " ").Replace(text)
@@ -235,20 +272,20 @@ func (m *Model) oilGo(act oil.Action) tea.Cmd {
 		return m.quit()
 	case oil.Refresh:
 		if st.search != nil {
-			return st.oilReread()
+			return m.readOil(st.oilReread())
 		}
-		return loadOil(st.dir, st.hidden, here)
+		return m.loadOil(st.dir, st.hidden, here)
 	case oil.ToggleHidden:
 		if st.search != nil {
 			m.setNotice("g. is for a folder: results show what the search found", false)
 			return nil
 		}
-		return loadOil(st.dir, !st.hidden, here)
+		return m.loadOil(st.dir, !st.hidden, here)
 	case oil.Cwd:
-		return loadOil(m.start, st.hidden, "")
+		return m.loadOil(m.start, st.hidden, "")
 	case oil.Parent:
 		if st.search != nil {
-			return loadOil(st.dir, false, "") // up from results: the folder searched
+			return m.loadOil(st.dir, false, "") // up from results: the folder searched
 		}
 		parent := filepath.Dir(st.dir)
 		if parent == st.dir {
@@ -258,7 +295,7 @@ func (m *Model) oilGo(act oil.Action) tea.Cmd {
 		if !m.tutorAllows(parent) {
 			return nil
 		}
-		return loadOil(parent, st.hidden, filepath.Base(st.dir)) // the folder just left, selected
+		return m.loadOil(parent, st.hidden, filepath.Base(st.dir)) // the folder just left, selected
 	case oil.Open:
 		if line.ID == 0 {
 			return nil // a blank line: nothing to open
@@ -276,7 +313,7 @@ func (m *Model) oilGo(act oil.Action) tea.Cmd {
 		if !m.tutorAllows(dir) {
 			return nil
 		}
-		return tea.Batch(save, loadOil(dir, st.hidden, ""))
+		return tea.Batch(save, m.loadOil(dir, st.hidden, ""))
 	}
 	return nil
 }

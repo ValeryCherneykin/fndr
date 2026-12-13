@@ -116,6 +116,111 @@ func TestOilClose(t *testing.T) {
 	}
 }
 
+func TestOilReloadPreservesDraft(t *testing.T) {
+	for _, input := range []struct {
+		name string
+		edit func(*Model)
+	}{
+		{"typing", func(m *Model) {
+			typeText(m, "Odraft.txt")
+			key(m, tea.KeyEscape, 0)
+		}},
+		{"paste", func(m *Model) {
+			typeText(m, "O")
+			send(m, tea.PasteMsg{Content: "draft.txt"})
+			key(m, tea.KeyEscape, 0)
+		}},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			m, _ := oilModel(t)
+			reply := holdOilReply(t, m, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+			input.edit(m)
+			send(m, reply)
+			if !slices.Contains(m.oilTexts(), "draft.txt") || m.oil.changes != 1 {
+				t.Fatalf("draft lost after reload: %q, %d changes", m.oilTexts(), m.oil.changes)
+			}
+		})
+	}
+}
+
+func TestOilReloadUpdatesCleanBuffer(t *testing.T) {
+	m, root := oilModel(t)
+	writeFile(t, filepath.Join(root, "added.txt"))
+	key(m, 'r', tea.ModCtrl)
+	if !slices.Contains(m.oilTexts(), "added.txt") || m.oil.changes != 0 {
+		t.Fatalf("clean reload = %q, %d changes", m.oilTexts(), m.oil.changes)
+	}
+}
+
+func TestOilNavigationUsesLatestReply(t *testing.T) {
+	m, root := oilModel(t)
+	older := holdOilReply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}) // docs/
+	typeText(m, "j")
+	newer := holdOilReply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}) // src/
+	send(m, newer)
+	send(m, older)
+	if want := filepath.Join(root, "src"); m.oil.dir != want || m.cwd != want {
+		t.Fatalf("OIL dir = %q, cwd = %q, want %q", m.oil.dir, m.cwd, want)
+	}
+}
+
+func TestOilReloadAfterCloseIsIgnored(t *testing.T) {
+	m, _ := oilModel(t)
+	reply := holdOilReply(t, m, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	key(m, tea.KeyEscape, 0)
+	send(m, reply)
+	if m.oil != nil {
+		t.Fatal("late reload reopened OIL")
+	}
+}
+
+func TestOilWaitsForPostWriteReload(t *testing.T) {
+	m, root := oilModel(t)
+	typeText(m, "Ocreated.txt")
+	key(m, tea.KeyEscape, 0)
+	command(m, "w")
+	_, apply := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	for _, msg := range runCmd(apply) {
+		if _, ok := msg.(oilWrittenMsg); !ok {
+			continue
+		}
+		_, reload := m.Update(msg)
+		typeText(m, "Otoo-early.txt")
+		key(m, tea.KeyEscape, 0)
+		if slices.Contains(m.oilTexts(), "too-early.txt") {
+			t.Fatal("accepted an edit against the pre-write buffer")
+		}
+		for _, reply := range runCmd(reload) {
+			send(m, reply)
+		}
+		if _, err := os.Stat(filepath.Join(root, "created.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(m.oilTexts(), "created.txt") || m.oil.changes != 0 {
+			t.Fatalf("post-write buffer = %q, %d changes", m.oilTexts(), m.oil.changes)
+		}
+		typeText(m, "Onew-draft.txt")
+		key(m, tea.KeyEscape, 0)
+		if !slices.Contains(m.oilTexts(), "new-draft.txt") {
+			t.Fatal("OIL did not resume editing after the reload")
+		}
+		return
+	}
+	t.Fatal("confirmation did not apply the plan")
+}
+
+func holdOilReply(t *testing.T, m *Model, key tea.KeyPressMsg) oilMsg {
+	t.Helper()
+	_, cmd := m.Update(key)
+	for _, msg := range runCmd(cmd) {
+		if reply, ok := msg.(oilMsg); ok {
+			return reply
+		}
+	}
+	t.Fatalf("%s did not request an OIL load", key)
+	return oilMsg{}
+}
+
 // TestOilQuit: :q quits fndr, as :q in Vim's only window quits Vim.
 func TestOilQuit(t *testing.T) {
 	m, _ := oilModel(t)
@@ -605,7 +710,7 @@ func BenchmarkOilKey(b *testing.B) {
 			m := newModel("/big", "", &indexer.Index{})
 			b.Cleanup(m.stop)
 			m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-			m.Update(oilMsg{dir: "/big", entries: es})
+			m.Update(m.readOil(func() oilMsg { return oilMsg{dir: "/big", entries: es} })())
 			j := tea.KeyPressMsg{Code: 'j', Text: "j"}
 			for b.Loop() {
 				m.Update(j)

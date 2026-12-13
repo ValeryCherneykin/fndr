@@ -55,7 +55,7 @@ func (m *Model) oilFromSearch() tea.Cmd {
 	fuzzy := whole
 	fuzzy.Mode, fuzzy.Limit = search.Fuzzy, 1
 	dir, label, typed, ctx := whole.Under, m.searchLabel(), whole.Query, m.ctx
-	return func() tea.Msg {
+	return m.readOil(func() oilMsg {
 		state := &oilSearch{label: label}
 		resp, err := whole.Run(ctx, snap, time.Now())
 		if err == nil && whole.HasText() {
@@ -79,7 +79,7 @@ func (m *Model) oilFromSearch() tea.Cmd {
 			es[i] = resp.Results[i].Entry
 		}
 		return oilMsg{dir: dir, entries: es, search: state}
-	}
+	})
 }
 
 // searchLabel is the tags and the query, as typed.
@@ -93,7 +93,7 @@ func (m *Model) searchLabel() string {
 // that does: a plan stopped halfway leaves some lines unwritten, and the
 // buffer shows the disk, not the wish. An entry with no line left (dd) is
 // shown only if it is still there, its trash having failed.
-func (st *oilState) oilReread() tea.Cmd {
+func (st *oilState) oilReread() func() oilMsg {
 	var groups [][]string // per line: the paths to try, in order
 	// Away items (oilyank.go) are not results: put by p, a line of one is
 	// read again by what was written; left out, there is nothing to show.
@@ -115,7 +115,7 @@ func (st *oilState) oilReread() tea.Cmd {
 		}
 	}
 	dir, state, row := st.dir, st.search, st.buf.Row()
-	return func() tea.Msg {
+	return func() oilMsg {
 		var es []indexer.Entry
 		seen := map[string]bool{}
 		for _, try := range groups {

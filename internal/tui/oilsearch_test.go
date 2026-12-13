@@ -298,10 +298,7 @@ func TestOilRereadKeepsWhatStayed(t *testing.T) {
 		own:    2,
 		buf:    oil.New([]mutation.Line{{ID: 0, Text: ""}}),
 	}
-	msg, ok := st.oilReread()().(oilMsg)
-	if !ok {
-		t.Fatal("not an oilMsg")
-	}
+	msg := st.oilReread()()
 	if len(msg.entries) != 1 || msg.entries[0].Path != filepath.Join(root, "stayed.go") {
 		t.Errorf("entries %v, want stayed.go alone", msg.entries)
 	}

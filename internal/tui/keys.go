@@ -19,6 +19,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.oil != nil {
 		return m.oilKey(msg)
 	}
+	m.oilRead = nil // another search-mode key supersedes a pending entry into OIL
 	if m.rename != nil {
 		cmd := m.renameKey(msg)
 		return cmd
@@ -159,7 +160,7 @@ var actions = map[string]actionFunc{
 	"oil": func(m *Model) (tea.Cmd, bool) {
 		// Browsing, the folder; searching, what was found (oilsearch.go).
 		if m.browsing() {
-			return loadOil(m.cwd, false, ""), true
+			return m.loadOil(m.cwd, false, ""), true
 		}
 		return m.oilFromSearch(), true
 	},
